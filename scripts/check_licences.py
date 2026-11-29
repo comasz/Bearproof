@@ -22,8 +22,18 @@ ALLOWED = (
     "hpnd",
 )
 DENIED = re.compile(r"\b(a?gpl|gnu (affero )?general public|lgpl)\b", re.IGNORECASE)
-# The project itself and dev-only tooling that is never shipped are skipped by name.
-SKIP = {"bearproof", "pip-licenses", "prettytable", "wcwidth", "tomli"}
+# The project itself, dev-only tooling and the packaging tools every virtualenv
+# ships with (pip, setuptools, wheel) are never part of the application.
+SKIP = {
+    "bearproof",
+    "pip",
+    "setuptools",
+    "wheel",
+    "pip-licenses",
+    "prettytable",
+    "wcwidth",
+    "tomli",
+}
 
 
 def licence_text(dist: metadata.Distribution) -> str:
