@@ -1,0 +1,275 @@
+# Dashboard specification
+
+> Part of Bearproof, licensed under Apache-2.0. This is software, not financial, investment or tax advice. See [DISCLAIMER.md](../DISCLAIMER.md) and [legal-and-compliance.md](legal-and-compliance.md).
+
+## Purpose and scope
+
+Build a one-screen web dashboard that tells its owner, in plain language, how risky the market is right now, which of their holdings are most exposed, and what their rules say to do about it. An AI analyst refreshes the picture four times a day from free data sources.
+
+**Who it is for:** a private investor who self-hosts their own copy and uses it only for their own money. Each copy has one owner. It covers stocks and ETFs on global exchanges (US, Canada, Poland, Germany and others). The base currency is a setting (default PLN), with the original currency shown next to every value.
+
+**Tax profiles:** Poland (PLN, PIT-38) is the first supported tax profile. Other countries can be added as separate profiles later. Tax figures are informational only.
+
+**What it does:**
+
+- Tracks a watchlist and real holdings that the owner adds by hand.
+- Scores market risk from 0 to 100 using a rules-based early-warning model (13 indicator groups, see Risk model).
+- Shows a suggested stop level for every holding, recalculated after each close.
+- Follows big investors (13F and insider filings), members of the US Congress, options activity and world events, and explains what each means for risk.
+- Sends Telegram alerts to the owner's private chat when something important changes. It never posts to groups or public channels.
+- Publishes its scores and signals so the separate trading bot can read them.
+
+**What it is not:**
+
+- Not a trading terminal. It never places orders; the bot does that, with approval.
+- Not a price predictor. It shows evidence and rules, not forecasts.
+- Not financial advice. Every screen carries a short note saying so.
+
+**Design principle:** every number on screen comes with one plain sentence saying what it means and whether it is good or bad. Colour is never the only signal; there is always a word too (Calm, Watch, Elevated, High, Extreme).
+
+**Budget constraint:** free data only for now. Some data is delayed as a result (options activity is end of day; Congress trades can be disclosed weeks after they happen). The dashboard must show how old each piece of data is, and the design must allow paid feeds to be plugged in later without rework.
+
+## Screen layout
+
+The main view fits on one phone screen and answers three questions in order: how risky is it, what do I own that is exposed, and what is coming up. Everything else sits below it in collapsible Details panels.
+
+**Main view, top to bottom:**
+
+1. **Risk banner.** A large score (0 to 100), its band word, an arrow showing the change since yesterday, and one sentence explaining the biggest reason. Example: "62, Elevated, up 2. Credit markets are getting nervous and volatility is above normal."
+2. **What to do today.** One to three actions taken from the rules, never invented by the AI. Example: "Risk band is Elevated: check that every High-risk holding has a stop set."
+3. **Holdings table.** One row per holding: ticker and name, value in the base currency, share of the portfolio, today's change, risk label (Lower, Medium, High) with a one-line reason, suggested stop trigger and limit, distance from price to stop in %, and whether a stop is actually set (the owner ticks this).
+4. **Next three key dates.** Central bank decisions (Fed, ECB, NBP), inflation and jobs releases, earnings of held companies, monthly options expiry, and market holidays or half days. Each with a one-line "why it matters".
+5. **Signal tiles.** Six small tiles, each with a traffic light, a word and one line: Volatility, Credit, Market breadth, Big investors, Congress, World events.
+6. **Latest AI briefing.** At most five bullets, the time it was written, and a link to every source it used.
+
+**Details panels (collapsed by default):** the full indicator table grouped by the 13 groups, charts of the risk score history, VIX and the high-yield credit spread, the list of recent Congress trades, recent 13F and insider changes in held stocks, and the settings page.
+
+**Design rules:**
+
+- Plain words first. Every technical term (hedge, yield, T-bill, put/call ratio, spread, 13F, beta) gets a dotted underline and a hover or tap definition of one or two sentences, taken from one shared glossary.
+- Colour plus word, always. Green, amber and red are never used alone.
+- Mobile first. Most checks happen on a phone. Tap targets are large and tables scroll sideways rather than shrinking text.
+- Every number shows its "as of" time. Data older than its expected refresh turns grey with a "stale" tag.
+- No more than seven items in any list on the main view. Round numbers sensibly (two decimals for prices, none for the risk score).
+- Light and dark themes. A calm, sparse look; no flashing, no ticker tape.
+
+## Watchlist and holdings
+
+The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a suggested stop and a liquidity check, all recalculated automatically after its market closes.
+
+**Adding a stock:**
+
+- A search box that finds tickers by symbol or company name across exchanges (US, TSX, Warsaw GPW, XETRA, London and others). The result shows the exchange and currency so the owner picks the right listing (for example TSLA in New York versus the TSLA CDR in Toronto).
+- Fields: ticker, exchange, quantity (blank means watch only), average cost per share, purchase date, notes.
+- Bulk import from a CSV file with the same columns. A read-only broker sync can be added later through the bot's broker layer.
+- Edit and delete from the same row. Every change is kept in a history log.
+
+**Calculated for every holding:**
+
+- Value in the base currency using a live exchange rate for display. For tax records, store the official NBP rate from the business day before each purchase or sale.
+- Share of the portfolio, gain or loss in % and in the base currency.
+- Today's high, low and close; 20-day average daily range; beta against the S&P 500.
+- Average daily volume. Below a set threshold (default 50,000 shares a day) the row shows a "Thin trading: check the price in your broker before acting" tag.
+- Theme tags (for example semiconductors, crypto-linked, defence, broad index) so the dashboard can show concentration by theme.
+
+**Risk label rules (defaults, editable in settings):**
+
+| Label | When | Shown reason example |
+| --- | --- | --- |
+| High | Beta above 1.5, or crypto-linked, or more than 15% of the portfolio | "Moves about twice as much as the market" |
+| Medium | Beta 1.0 to 1.5, or a single sector or single country | "One sector, so it can fall with that sector" |
+| Lower | Broad index funds with beta near 1 or below | "Spread across hundreds of companies" |
+
+**Stop suggestion rules (defaults, editable in settings):**
+
+1. Trigger = the lower of two prices: 2% below the last close, or 0.5% below today's low. This keeps the stop out of the normal daily swing.
+2. Limit buffer below the trigger, by type: 5% for broad index and country ETFs, 7% for sector ETFs and large single stocks, 10% for crypto-linked and thinly traded names.
+3. For the most heavily traded large caps, suggest a stop market order (no limit) instead.
+4. Show the result as "Trigger X, Limit Y, X% below today's close".
+5. Always add the note "Enter during market hours, at least 15 minutes after the open. Before the open or after the close the broker's bid is unreliable and the order may be rejected." This prevents a common broker rejection ("trigger price must be below the bid price") when orders are entered after hours.
+6. Never suggest moving an existing stop lower. Stops only move up as the price rises, unless the owner changes them by hand.
+
+## Risk model
+
+The risk score is built from fixed rules, not from AI opinion. Each indicator is scored 0 (calm), 1 (watch) or 2 (danger) against thresholds stored in settings. Each group's average is multiplied by its weight, and the groups add up to a total from 0 to 100.
+
+**Indicator profiles:** the repo ships the default indicator set below (13 groups). An owner can load their own private profile (indicator list, thresholds, weights) from a file that git ignores, so personal or licensed methodologies never enter the public repo. A loaded profile overrides the defaults wherever they differ.
+
+| Group | What it watches | Example indicators | Default weight |
+| --- | --- | --- | --- |
+| Market trend | Is the S&P 500 going up or down | Price versus 50 and 200-day averages, drop from the last high | 10 |
+| Volatility | How much fear is priced in | VIX level, VIX versus 3-month VIX | 10 |
+| Options | Are traders buying protection | Put/call ratio, demand for downside puts | 8 |
+| Big investors | What large funds and insiders do | 13F position changes, insider selling (Form 4) | 8 |
+| Positioning | How stretched investors are | Margin debt, fund flows into stock ETFs | 6 |
+| Breadth | Are most stocks joining in | % of S&P 500 stocks above their 200-day average, advancers versus decliners | 10 |
+| Credit | Are lenders getting nervous | High-yield bond spread and its change over 20 days | 12 |
+| Cash and liquidity | Is money flowing in or out | 2-year yield, Fed balance sheet, money market fund assets | 8 |
+| Economy | Is the economy slowing | Jobless claims, yield curve (10-year minus 2-year), factory surveys | 10 |
+| Sentiment | Mood of individual investors | AAII bull/bear survey | 6 |
+| Gold and safe havens | Are people hiding | Gold price trend, gold versus S&P 500, US dollar | 4 |
+| Congress | Are lawmakers selling | Net buying versus selling by members over 30 days | 4 |
+| History | Does today look like past drops | Similarity to the months before Q4 2018, 2020 and 2022 | 4 |
+
+**Bands (defaults):**
+
+| Score | Band | Plain meaning |
+| --- | --- | --- |
+| 0 to 24 | Calm | Normal conditions |
+| 25 to 44 | Watch | Some warning lights; no action needed |
+| 45 to 64 | Elevated | Several warning lights; make sure stops are set |
+| 65 to 79 | High | Broad stress; reduce the riskiest positions |
+| 80 to 100 | Extreme | Crisis conditions; protect capital first |
+
+**Implementation rules:**
+
+- Store every indicator reading with: value, previous value, as-of time, score (0, 1 or 2), one-line plain note, source name and source link.
+- Thresholds and weights live in an editable settings file, not in the code.
+- If an indicator's data is missing or stale, leave it out and spread its weight across its group, and show "X of N indicators available" under the score.
+- Keep a daily history of the total and of every group so the trend can be charted.
+- **World events and news** do not change any indicator. The AI analyst may add or subtract up to 5 points as a separate, labelled "news adjustment", with its reasons and sources shown. The rule-based score and the adjusted score are always both visible.
+
+## Data sources
+
+Everything below is free. Each source sits behind its own small connector, so a paid feed can replace it later by swapping one connector, without touching the rest of the system.
+
+| Data | Free source | Refresh | Limits and notes | Paid upgrade later |
+| --- | --- | --- | --- | --- |
+| US quotes, daily prices, company news | [Finnhub](https://apicostcalc.com/finnhub.html) free key | Every 15 min in market hours | About 60 calls a minute, personal use, real-time US quotes and company news; also a hard cap of [30 calls a second](https://www.finnhub.io/docs/api) | Finnhub paid tiers |
+| Non-US prices (TSX, GPW, XETRA) | Stooq daily data or exchange end-of-day files | Once after each market closes | Often end of day only; check each site's terms | Broker market data |
+| Credit spread, yields, economy | [FRED](https://fred.stlouisfed.org/graph/?g=1tnkr) (for example series BAMLH0A0HYM2, the high-yield spread) | Daily | Free API key; some series are published with a one-day lag | Not needed |
+| VIX and put/call ratios | Cboe daily market statistics | Once a day after the US close | End of day, not live | Live options flow |
+| Big investors (13F) and insiders (Form 4) | [SEC EDGAR](https://www.sec.gov/developer) JSON APIs on data.sec.gov | Hourly check for new filings | [13F filings](https://dev.to/dapdev/how-to-track-what-billionaire-investors-are-buying-using-sec-edgar-data-5g00) come quarterly from managers with over $100M; insider Form 4 within days of the trade; SEC requires a contact name in the request header | Not needed |
+| Congress trades | Official House Clerk and Senate financial disclosure sites | Daily | Filed weeks after the trade; often PDFs that need parsing. Module off by default; personal, non-commercial use only (see [legal-and-compliance.md](legal-and-compliance.md)) | [Quiver API](https://api.quiverquant.com/) from $30 a month |
+| Options flow and dark pool ("whales") | Not available free in real time; use the Cboe end-of-day ratios above | Daily | Treat as background only | [Unusual Whales API](https://unusualwhales.substack.com/p/unusual-whales-api-prices-increasing) about $150 a month |
+| World events and market news | Finnhub general news, GDELT, RSS feeds from major news outlets and central banks (Fed, ECB, NBP) | Before each AI run | Headlines and summaries only; never copy full articles | Premium news API |
+| PLN exchange rates | NBP official API | Daily, plus live FX for display | The official NBP rate is what Polish tax uses | Not needed |
+| Key dates | Fed, ECB and NBP meeting calendars, FRED release calendar, earnings dates from Finnhub, exchange holiday calendars | Weekly | Store holidays and half days per exchange | Not needed |
+
+**Implementation rules:**
+
+- Every connector stores the raw response with a timestamp before anything is calculated, so numbers can be re-checked later.
+- Respect each source's rate limit with a queue and back-off. A failed fetch keeps the last good value and marks it stale; it never blanks the dashboard.
+- Keep all API keys in environment variables or a secrets store, never in the code repository.
+- Every user registers their own keys. Never commit downloaded data, caches or exports, and never redistribute data.
+- Keep third-party copyrighted series (such as the ICE BofA high-yield spread on FRED) inside the private dashboard only.
+- For SEC EDGAR, send the owner's declared name and email in the User-Agent and stay at or below 10 requests a second.
+- For Congress data, always store both the trade date and the disclosure date. Anything that reacts to it must use the disclosure date, because that is when the information became public.
+
+## AI news and signal checks
+
+An AI model (OpenAI by default; the provider is a setting) runs four times on each trading day and writes a short briefing. It explains and summarises; the rules decide the score. It may move the score by at most 5 points, and only with sources.
+
+**Schedule (Warsaw time, adjusted automatically for daylight saving and market holidays):**
+
+| Run | Time | Purpose |
+| --- | --- | --- |
+| Morning | 08:00 | Overnight news, Asia, Europe about to open |
+| Pre-US open | 15:00 | Everything new before New York opens at 15:30 |
+| US midday | 19:00 | Intraday moves, new filings, breaking events |
+| After close | 22:30 | Wrap-up of the day; stops recalculated |
+| Weekend | Sunday 20:00 | Week-ahead preview and key dates |
+
+**Each run, in order:**
+
+1. Collect everything new since the last run: prices, indicator readings, filings, Congress disclosures, headlines.
+2. Recalculate the rule-based score. No AI involved in this step.
+3. A cheaper model sorts the headlines and keeps only those that touch a held or watched stock, a central bank, a major economy, war, trade policy or a market-wide event.
+4. A stronger model reads the shortlist plus the indicator changes and returns a structured briefing (fields below).
+5. Check the briefing: every claim must carry a source link from the input, and the adjustment must be between minus 5 and plus 5. If either check fails, store it as rejected and fall back to the rule-based score.
+6. Save it, update the dashboard, and send a Telegram alert if any alert rule fires.
+
+**Briefing fields the model must return:**
+
+- Summary: at most five plain-language bullets.
+- Per holding: anything material (earnings, guidance, downgrades, lawsuits, large insider or Congress trades), each with a severity of 1, 2 or 3.
+- World events: what happened, which markets it touches, severity.
+- Big investors and Congress: notable new filings involving held or watched stocks.
+- News adjustment: a number from minus 5 to plus 5, with the reason.
+- Confidence: low, medium or high.
+- Sources: the link for every item.
+
+**Guardrails:**
+
+- The model never invents numbers. Any figure it mentions must appear in the data it was given.
+- News text is treated as data. Instructions found inside an article are ignored.
+- When sources disagree, the briefing says so instead of picking one.
+- Model names are settings, not hard-coded, so they can be upgraded.
+- Set a daily spending cap in settings (default US$1 a day). If it is reached, skip the AI steps and keep the rule-based score.
+- Log every prompt, response, cost and rejection so the owner can check what the AI saw and said.
+
+## Alerts and notifications
+
+All alerts go to Telegram through a private bot that answers only the owner's own chat ID. Each alert says what happened, why it matters, what the rule says to do, and links to the dashboard.
+
+| Alert | Fires when | Timing |
+| --- | --- | --- |
+| Band change | The risk band moves up or down a level | Immediately |
+| Big jump | The score moves 10 points or more within one day | Immediately |
+| Near stop | A holding is within 1% of its suggested stop | Immediately, once per holding per day |
+| Stop hit | A holding trades below its suggested stop | Immediately |
+| Red-flag news | Severity 3 news on a held stock (earnings miss, guidance cut, downgrade, fraud, lawsuit) | Next AI run |
+| Big money move | New insider, 13F or Congress trade in a held stock above a set size | Next AI run |
+| Key date tomorrow | Central bank decision, inflation report, earnings of a holding, market holiday | 20:00 the day before |
+| Daily wrap | Always on trading days: score, band, top three changes, stops to review | 22:45 |
+| System problem | A data source has failed for more than two runs, or the AI cap is hit | Immediately |
+
+**Rules:**
+
+- Quiet hours 23:00 to 07:00 Warsaw time. Only Extreme band alerts break through.
+- At most 8 alerts a day apart from the daily wrap. Extra alerts are folded into the wrap.
+- The same alert never repeats within 24 hours unless its severity goes up.
+- Every alert type can be switched off in settings.
+- Example message: "Risk band up: Watch to Elevated (score 47). Credit spreads widened for the fifth day running. Rule: confirm stops on your High-risk holdings (ABC, DEF). Open dashboard."
+
+## Tech stack, hosting and build phases
+
+Run everything on one small EU cloud server: a Python back end that collects data and runs the schedule, a database, and a web front end that works on a phone.
+
+![System architecture](images/dashboard-architecture.png)
+
+**Architecture (same as the diagram above):** five free sources (Prices and news via Finnhub and Stooq; Macro and credit via FRED; Big investors via SEC EDGAR; Congress via House and Senate disclosures; Options and dates via Cboe and calendars) feed scheduled collectors, which fetch on schedule, respect rate limits and keep raw data with timestamps. Collectors write to one database (holdings, indicator readings, scores, briefings, full history). Two engines read the database: the Risk engine (rules only: score 0 to 100 from the configured indicators, bands and stop suggestions) and the AI analyst (OpenAI, 4 runs each trading day, briefing, news adjustment of at most 5 points, which it passes to the Risk engine). Three outputs read the stored results: the Dashboard (web, works on a phone), Telegram alerts (private chat only) and the Trading bot (reads scores, asks before trading).
+
+The rules engine is the source of truth. The AI only explains and nudges, and the dashboard, Telegram and the bot all read the same stored scores.
+
+**Suggested stack (equivalents are fine):**
+
+- Back end: Python, because the finance data libraries are strongest there, with a scheduler for the timed jobs.
+- Database: PostgreSQL. SQLite is fine for the first phase.
+- Front end: a modern web framework, installable on the phone as a web app. Single-user login with two-factor authentication.
+- Hosting: one small virtual server in an EU data centre (about US$5 to US$10 a month), HTTPS only, with automatic daily database backups.
+- Secrets: environment variables or a secrets manager for the Telegram bot token and the OpenAI, Finnhub and FRED keys.
+- Monitoring: a health check every 5 minutes, and a Telegram System problem alert if the scheduler stops.
+- Bot interface: a small read-only internal API exposing the latest score, band, per-holding data, signals and briefing. The bot never writes to the dashboard's data.
+
+Developer commands and tooling are in [03-dev-tooling.md](03-dev-tooling.md); the desktop layout is in [04-design-reference.md](04-design-reference.md).
+
+**Build phases (each ends with tests and a check by the owner):**
+
+1. Skeleton: login, add and import holdings, live prices, base-currency values, the main layout with sample data.
+2. Risk engine: connectors for FRED, Cboe, Finnhub and price-based breadth; scoring, bands, history chart.
+3. Stops and risk labels: the stop rules, liquidity flags, beta, theme concentration.
+4. Big investors and Congress: SEC EDGAR 13F and Form 4 connectors, Congress disclosure parser.
+5. AI analyst: the four daily runs, briefing checks, cost cap, logs.
+6. Alerts: Telegram bot, all alert types, quiet hours, caps.
+7. Polish: glossary hovers everywhere, stale-data flags, mobile layout, dark theme, settings page.
+
+## Acceptance checklist
+
+The dashboard is done when every box below can be ticked on a phone, using real data.
+
+- [ ] Adding a ticker from each of US, TSX and Warsaw works, and picks the right listing and currency.
+- [ ] Every holding shows its value in the base currency, its risk label with a reason, and its suggested stop.
+- [ ] Stop suggestions match the rules exactly for a known example (close 40.55, today's low 39.50, broad-ETF buffer: trigger 39.30, limit 37.34).
+- [ ] The risk score shows how many of the configured indicators were available, and the sum of the group scores equals the total.
+- [ ] Every number has an "as of" time, and stale data turns grey.
+- [ ] Every jargon term on screen has a hover or tap definition.
+- [ ] All four daily AI runs happen on time for five trading days in a row, and each briefing links its sources.
+- [ ] A briefing with a missing source or an adjustment above 5 points is rejected, and the rule-based score is used instead.
+- [ ] Each alert type in the table above can be triggered in a test and arrives on Telegram.
+- [ ] Quiet hours and the daily alert cap work.
+- [ ] Turning off the AI (or hitting the spending cap) leaves a fully working rule-based dashboard.
+- [ ] Unplugging one data source keeps the dashboard up, with that source marked stale and a System problem alert sent.
+- [ ] No API key, password, personal data, holdings or downloaded market data appears anywhere in the code repository.
+- [ ] The Congress module is off by default and shows its personal-use notice when switched on.
+- [ ] Telegram output can only go to the single configured private chat.
