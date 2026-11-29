@@ -1,0 +1,43 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Environments and tooling
+.venv/
+venv/
+.task/
+.idea/
+.vscode/
+.DS_Store
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Data, databases, logs, caches and exports (never committed)
+data/
+exports/
+cache/
+logs/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+*.parquet
+*.xlsx
+
+# Private indicator profile
+profiles/private/
+*.private.toml

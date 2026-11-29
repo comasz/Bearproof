@@ -1,0 +1,47 @@
+version: "3"
+
+vars:
+  VENV: .venv
+  PY: "{{.VENV}}/bin/python"
+
+tasks:
+  setup:
+    desc: Create the virtualenv, install dependencies and create .env from .env.example if missing
+    cmds:
+      - test -d {{.VENV}} || python3 -m venv {{.VENV}}
+      - "{{.PY}} -m pip install --quiet -e '.[dev]'"
+      - test -f .env || cp .env.example .env
+      - echo "Setup finished. Put your own keys in .env (never commit it)."
+
+  test:
+    desc: Run all tests (synthetic fixtures only, no network)
+    cmds:
+      - "{{.PY}} -m pytest"
+
+  lint:
+    desc: Run ruff and mypy
+    cmds:
+      - "{{.PY}} -m ruff check ."
+      - "{{.PY}} -m ruff format --check ."
+      - "{{.PY}} -m mypy"
+
+  format:
+    desc: Auto-format the code
+    cmds:
+      - "{{.PY}} -m ruff check --fix ."
+      - "{{.PY}} -m ruff format ."
+
+  check-secrets:
+    desc: Scan the working tree for keys and tokens (never prints values)
+    cmds:
+      - "{{.PY}} -m scripts.check_secrets"
+
+  check-licences:
+    desc: Fail on any dependency licence not compatible with Apache-2.0
+    cmds:
+      - "{{.PY}} -m scripts.check_licences"
+
+  check-data:
+    desc: Fail if data files, databases, logs or exports are tracked by git
+    cmds:
+      - "{{.PY}} -m scripts.check_data"
