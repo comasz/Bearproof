@@ -16,7 +16,7 @@ Use [Task](https://taskfile.dev) (go-task) with a single `Taskfile.yml` at the r
 | `test` | Run all tests | Uses synthetic fixtures only |
 | `lint` | Linting and type checks | |
 | `format` | Auto-format the code | |
-| `check-secrets` | Scan the working tree and staged changes for keys and tokens | Fails the build on any finding |
+| `check-secrets` | Run [gitleaks](https://github.com/gitleaks/gitleaks) over the full git history and uncommitted changes, then the project's own key patterns | Fails on any finding; never prints values. CI also runs gitleaks on every push in a separate Secret scan workflow |
 | `check-licences` | List dependency licences and fail on any not compatible with Apache-2.0 | |
 | `check-data` | Fail if data files, databases, logs or exports are tracked by git | |
 | `fetch-data` | Run every collector once, writing to the local database | Respects rate limits |
