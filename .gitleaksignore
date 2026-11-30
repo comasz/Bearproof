@@ -1,0 +1,3 @@
+# Synthetic key in the secret-scanner tests, not a real credential.
+b01dce7531ee6f675e6bb6df12198888df3a6902:tests/test_check_scripts.py:generic-api-key:22
+tests/test_check_scripts.py:generic-api-key:22
