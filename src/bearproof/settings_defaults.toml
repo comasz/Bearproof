@@ -1,0 +1,47 @@
+# Bearproof default settings. Every threshold, weight, cap and schedule lives here.
+# To change a value, create your own settings.toml (it is git-ignored) containing only
+# the entries you want to override, for example:
+#
+#   [alerts]
+#   daily_cap = 5
+#
+# Keys and tokens are never stored here; they come from environment variables.
+
+[general]
+# Currency that all holdings are valued in.
+base_currency = "PLN"
+# Time zone used for schedules and quiet hours.
+timezone = "Europe/Warsaw"
+
+[congress]
+# Off by default. Switching it on shows the personal-use notice.
+enabled = false
+
+[ai]
+# Switch the AI analyst off to keep a fully rule-based dashboard.
+enabled = true
+# Model names are settings so they can be upgraded without code changes.
+model = ""
+# Daily spending cap in US dollars. When reached, AI steps are skipped.
+daily_cost_cap_usd = 1.0
+# The AI may move the score by at most this many points, and only with sources.
+max_score_adjustment = 5
+
+[alerts]
+# Quiet hours in the configured time zone (24-hour clock). Only Extreme alerts break through.
+quiet_hours_start = "23:00"
+quiet_hours_end = "07:00"
+# Most alerts per day, not counting the daily wrap. Extra alerts are folded into the wrap.
+daily_cap = 8
+# Time of the daily wrap on trading days.
+daily_wrap_time = "22:45"
+# A score move of this many points within a day counts as a big jump.
+big_jump_points = 10
+# A holding within this percent of its suggested stop triggers a near-stop alert.
+near_stop_percent = 1.0
+
+[connectors]
+# Requests per second allowed for SEC EDGAR. The SEC limit is 10; never set it higher.
+edgar_max_requests_per_second = 10
+# Requests per minute for Finnhub on the free key.
+finnhub_max_requests_per_minute = 60

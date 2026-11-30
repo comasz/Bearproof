@@ -41,3 +41,6 @@ logs/
 # Private indicator profile
 profiles/private/
 *.private.toml
+
+# Personal settings overrides
+settings.toml
