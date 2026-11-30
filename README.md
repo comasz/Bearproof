@@ -6,7 +6,7 @@ A self-hosted market risk dashboard and an approval-first trading assistant for 
 
 ## Status
 
-Specification stage. The docs in [`docs/`](docs/) describe the system in detail, and the [development guide](docs/development.md) sets the build order and the rules every change must follow. No code has been written yet.
+Early development. The project tooling, CI checks and settings loader are in place, and work on dashboard phase 1 (the skeleton) is under way. Nothing is usable yet. The docs in [`docs/`](docs/) describe the full system, and the [development guide](docs/development.md) sets the build order and the rules every change must follow.
 
 ## What it does
 
