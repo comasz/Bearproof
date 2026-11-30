@@ -1,0 +1,193 @@
+"""Settings loader.
+
+Defaults ship in ``settings_defaults.toml``. An optional user file overrides single entries.
+Secrets are read only from environment variables and are never part of the settings file.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+from importlib import resources
+from pathlib import Path
+from typing import Any, TypeVar
+
+ENV_PREFIX = "BEARPROOF_"
+SETTINGS_FILE_ENV = "BEARPROOF_SETTINGS_FILE"
+
+T = TypeVar("T")
+
+
+class SettingsError(ValueError):
+    """Raised with a plain-language message when the settings cannot be used."""
+
+
+@dataclass(frozen=True)
+class GeneralSettings:
+    base_currency: str
+    timezone: str
+
+
+@dataclass(frozen=True)
+class CongressSettings:
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class AiSettings:
+    enabled: bool
+    model: str
+    daily_cost_cap_usd: float
+    max_score_adjustment: int
+
+
+@dataclass(frozen=True)
+class AlertSettings:
+    quiet_hours_start: str
+    quiet_hours_end: str
+    daily_cap: int
+    daily_wrap_time: str
+    big_jump_points: int
+    near_stop_percent: float
+
+
+@dataclass(frozen=True)
+class ConnectorSettings:
+    edgar_max_requests_per_second: int
+    finnhub_max_requests_per_minute: int
+
+
+@dataclass(frozen=True)
+class Settings:
+    general: GeneralSettings
+    congress: CongressSettings
+    ai: AiSettings
+    alerts: AlertSettings
+    connectors: ConnectorSettings
+
+
+@dataclass(frozen=True)
+class Secrets:
+    """Keys and tokens from the environment. ``repr`` never shows values."""
+
+    telegram_bot_token: str = field(default="", repr=False)
+    telegram_chat_id: str = field(default="", repr=False)
+    finnhub_api_key: str = field(default="", repr=False)
+    fred_api_key: str = field(default="", repr=False)
+    edgar_contact_name: str = field(default="", repr=False)
+    edgar_contact_email: str = field(default="", repr=False)
+    openai_api_key: str = field(default="", repr=False)
+    database_url: str = field(default="sqlite:///data/bearproof.db", repr=False)
+
+
+def default_settings_text() -> str:
+    return resources.files("bearproof").joinpath("settings_defaults.toml").read_text("utf-8")
+
+
+def _merge(base: dict[str, Any], override: Mapping[str, Any], path: str = "") -> dict[str, Any]:
+    result = dict(base)
+    for key, value in override.items():
+        where = f"{path}{key}"
+        if key not in base:
+            raise SettingsError(
+                f"Unknown setting '{where}'. Check the spelling in your settings file."
+            )
+        current = base[key]
+        if isinstance(current, dict):
+            if not isinstance(value, Mapping):
+                raise SettingsError(f"Setting '{where}' must be a section, not a single value.")
+            result[key] = _merge(current, value, f"{where}.")
+        else:
+            if isinstance(value, Mapping):
+                raise SettingsError(f"Setting '{where}' must be a single value, not a section.")
+            result[key] = value
+    return result
+
+
+def _build(cls: type[T], data: Mapping[str, Any], path: str) -> T:
+    kwargs: dict[str, Any] = {}
+    for f in fields(cls):  # type: ignore[arg-type]
+        raw = data[f.name]
+        expected = {"bool": bool, "str": str, "int": int, "float": float}[str(f.type)]
+        where = f"{path}.{f.name}"
+        if expected is float and isinstance(raw, int) and not isinstance(raw, bool):
+            raw = float(raw)
+        if type(raw) is not expected:
+            raise SettingsError(
+                f"Setting '{where}' should be {expected.__name__}, got {type(raw).__name__}."
+            )
+        kwargs[f.name] = raw
+    return cls(**kwargs)
+
+
+def _validate(settings: Settings) -> None:
+    a, ai, c = settings.alerts, settings.ai, settings.connectors
+    if a.daily_cap < 0:
+        raise SettingsError("Setting 'alerts.daily_cap' cannot be negative.")
+    if ai.daily_cost_cap_usd < 0:
+        raise SettingsError("Setting 'ai.daily_cost_cap_usd' cannot be negative.")
+    if not 0 <= ai.max_score_adjustment <= 5:
+        raise SettingsError("Setting 'ai.max_score_adjustment' must be between 0 and 5.")
+    if not 1 <= c.edgar_max_requests_per_second <= 10:
+        raise SettingsError(
+            "Setting 'connectors.edgar_max_requests_per_second' must be between 1 and 10 "
+            "(the SEC limit)."
+        )
+    if c.finnhub_max_requests_per_minute < 1:
+        raise SettingsError(
+            "Setting 'connectors.finnhub_max_requests_per_minute' must be 1 or more."
+        )
+    for name in ("quiet_hours_start", "quiet_hours_end", "daily_wrap_time"):
+        value = getattr(a, name)
+        try:
+            hour, minute = value.split(":")
+            ok = (
+                len(hour) == 2
+                and len(minute) == 2
+                and 0 <= int(hour) < 24
+                and 0 <= int(minute) < 60
+            )
+        except ValueError:
+            ok = False
+        if not ok:
+            raise SettingsError(f"Setting 'alerts.{name}' must look like 07:30, got '{value}'.")
+
+
+def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
+    """Load defaults, then apply the user file if there is one.
+
+    The user file is ``path``, else the file named in ``BEARPROOF_SETTINGS_FILE``,
+    else ``settings.toml`` in the current folder if it exists.
+    """
+    data: dict[str, Any] = tomllib.loads(default_settings_text())
+    chosen = path or os.environ.get(SETTINGS_FILE_ENV)
+    user_file = Path(chosen) if chosen else Path("settings.toml")
+    if user_file.is_file():
+        try:
+            override = tomllib.loads(user_file.read_text("utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise SettingsError(f"Your settings file could not be read: {exc}") from exc
+        data = _merge(data, override)
+    elif chosen:
+        raise SettingsError(f"Settings file '{user_file}' was not found.")
+    settings = Settings(
+        general=_build(GeneralSettings, data["general"], "general"),
+        congress=_build(CongressSettings, data["congress"], "congress"),
+        ai=_build(AiSettings, data["ai"], "ai"),
+        alerts=_build(AlertSettings, data["alerts"], "alerts"),
+        connectors=_build(ConnectorSettings, data["connectors"], "connectors"),
+    )
+    _validate(settings)
+    return settings
+
+
+def load_secrets(environ: Mapping[str, str] | None = None) -> Secrets:
+    env = os.environ if environ is None else environ
+    values: dict[str, str] = {}
+    for f in fields(Secrets):
+        raw = env.get(ENV_PREFIX + f.name.upper())
+        if raw:
+            values[f.name] = raw
+    return Secrets(**values)
