@@ -1,0 +1,73 @@
+"""Versioned schema migrations.
+
+Each migration is applied once, in order, inside a transaction. Add new migrations to the end of
+``MIGRATIONS``; never edit one that has shipped.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+_HOLDINGS = """
+CREATE TABLE holdings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker        TEXT NOT NULL,
+    exchange      TEXT NOT NULL,
+    currency      TEXT NOT NULL,
+    quantity      TEXT,
+    avg_cost      TEXT,
+    purchase_date TEXT,
+    notes         TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    UNIQUE (ticker, exchange)
+);
+
+CREATE TABLE holding_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    holding_id  INTEGER NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN ('create', 'update', 'delete')),
+    changed_at  TEXT NOT NULL,
+    snapshot    TEXT NOT NULL
+);
+CREATE INDEX idx_holding_history_holding ON holding_history (holding_id, id);
+"""
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _HOLDINGS),)
+
+
+def current_version(conn: sqlite3.Connection) -> int:
+    """Highest applied migration number, or 0 for a new database."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone()
+    if not exists:
+        return 0
+    row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+    return int(row[0] or 0)
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply any pending migrations and return the resulting version."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    conn.commit()
+    version = current_version(conn)
+    for number, script in MIGRATIONS:
+        if number <= version:
+            continue
+        try:
+            conn.executescript("BEGIN;\n" + script)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) "
+                "VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+                (number,),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            conn.rollback()
+            raise
+        version = number
+    return version
