@@ -42,7 +42,7 @@ The main view fits on one phone screen and answers three questions in order: how
 5. **Signal tiles.** Six small tiles, each with a traffic light, a word and one line: Volatility, Credit, Market breadth, Big investors, Congress, World events.
 6. **Latest AI briefing.** At most five bullets, the time it was written, and a link to every source it used.
 
-**Details panels (collapsed by default):** the full indicator table grouped by the 13 groups, charts of the risk score history, VIX and the high-yield credit spread, the list of recent Congress trades, recent 13F and insider changes in held stocks, and the settings page.
+**Details panels (collapsed by default):** the full indicator table grouped by the 13 groups, charts of the risk score history, VIX and the high-yield credit spread, the list of recent Congress trades, recent insider buys and sells in held stocks (cluster buys marked), new 5% stakes and 13F changes, and the settings page.
 
 **Design rules:**
 
@@ -100,7 +100,7 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 | Market trend | Is the S&P 500 going up or down | Price versus 50 and 200-day averages, drop from the last high | 10 |
 | Volatility | How much fear is priced in | VIX level, VIX versus 3-month VIX | 10 |
 | Options | Are traders buying protection | Put/call ratio, demand for downside puts | 8 |
-| Big investors | What large funds and insiders do | 13F position changes, insider selling (Form 4) | 8 |
+| Big investors | What insiders and large funds do | Market-wide insider buying versus selling (Form 4), insider cluster buys, 13F position changes | 8 |
 | Positioning | How stretched investors are | Margin debt, fund flows into stock ETFs | 6 |
 | Breadth | Are most stocks joining in | % of S&P 500 stocks above their 200-day average, advancers versus decliners | 10 |
 | Credit | Are lenders getting nervous | High-yield bond spread and its change over 20 days | 12 |
@@ -129,6 +129,22 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - Keep a daily history of the total and of every group so the trend can be charted.
 - **World events and news** do not change any indicator. The AI analyst may add or subtract up to 5 points as a separate, labelled "news adjustment", with its reasons and sources shown. The rule-based score and the adjusted score are always both visible.
 
+**Insider and big-investor rules:**
+
+Insiders sell for many personal reasons (taxes, a house, spreading their wealth) but buy on the open market for one: they expect the shares to rise. Buying is therefore the stronger signal, and the rules below keep routine paperwork from drowning it out.
+
+- Only open-market purchases (Form 4 transaction code P) and open-market sales (code S) count. Option exercises and conversions, shares withheld for tax, gifts, grants and awards are stored but never scored.
+- Sales the Form 4 marks as made under a pre-arranged trading plan (the Rule 10b5-1 checkbox) are shown but not scored, because the timing was fixed in advance.
+- Trades are weighted by role. Defaults: CEO and CFO 2, other officers and directors 1, owners of more than 10% 0.5. Purchases below a set size (default US$25,000) are ignored. All of these live in settings.
+- **Cluster buy:** 3 or more different insiders of the same company buy on the open market within 30 days. This is the same rule the trading bot uses for its insider-cluster entry.
+- **Market-wide insider ratio:** across all Form 4 filings in the last 30 days, the number of companies with insider buying versus the number with insider selling, compared with its own one-year average. Broad buying while the market is falling scores calm; unusually little buying with heavy selling scores danger. This, not single trades, is what feeds the Big investors group score.
+- Single trades in held or watched stocks feed the holding's risk reason, the AI briefing and the Big money move alert, not the group score.
+- **Form 144** (an insider's notice of a planned sale) is shown as an early warning for held stocks. It does not score; the Form 4 that follows does.
+- **Schedule 13D and 13G** (someone now owns more than 5%) are shown for held and watched stocks. 13D, filed by investors who may push for changes, is labelled differently from 13G, filed by passive investors.
+- **13F** holdings are filed up to 45 days after each quarter ends, so they are context, not timing. They carry the lowest weight inside the group.
+- Every filing stores both the trade date and the filing date. Scoring, alerts and backtests use the filing date, because that is when the information became public.
+- Glossary entries are needed for Form 4, Form 144, 13D, 13G, 10b5-1 plan and cluster buy.
+
 ## Data sources
 
 Everything below is free. Each source sits behind its own small connector, so a paid feed can replace it later by swapping one connector, without touching the rest of the system.
@@ -139,7 +155,7 @@ Everything below is free. Each source sits behind its own small connector, so a 
 | Non-US prices (TSX, GPW, XETRA) | Stooq daily data or exchange end-of-day files | Once after each market closes | Often end of day only; check each site's terms | Broker market data |
 | Credit spread, yields, economy | [FRED](https://fred.stlouisfed.org/graph/?g=1tnkr) (for example series BAMLH0A0HYM2, the high-yield spread) | Daily | Free API key; some series are published with a one-day lag | Not needed |
 | VIX and put/call ratios | Cboe daily market statistics | Once a day after the US close | End of day, not live | Live options flow |
-| Big investors (13F) and insiders (Form 4) | [SEC EDGAR](https://www.sec.gov/developer) JSON APIs on data.sec.gov | Hourly check for new filings | [13F filings](https://dev.to/dapdev/how-to-track-what-billionaire-investors-are-buying-using-sec-edgar-data-5g00) come quarterly from managers with over $100M; insider Form 4 within days of the trade; SEC requires a contact name in the request header | Not needed |
+| Big investors (13F, 13D, 13G) and insiders (Form 4, Form 144) | [SEC EDGAR](https://www.sec.gov/developer) JSON APIs on data.sec.gov and the daily filing indexes | Hourly check for new filings | [13F filings](https://dev.to/dapdev/how-to-track-what-billionaire-investors-are-buying-using-sec-edgar-data-5g00) come quarterly from managers with over $100M; insider Form 4 within two business days of the trade; 13D within five business days of crossing 5%; SEC requires a contact name in the request header | Not needed |
 | Congress trades | Official House Clerk and Senate financial disclosure sites | Daily | Filed weeks after the trade; often PDFs that need parsing. Module off by default; personal, non-commercial use only (see [legal-and-compliance.md](legal-and-compliance.md)) | [Quiver API](https://api.quiverquant.com/) from $30 a month |
 | Options flow and dark pool ("whales") | Not available free in real time; use the Cboe end-of-day ratios above | Daily | Treat as background only | [Unusual Whales API](https://unusualwhales.substack.com/p/unusual-whales-api-prices-increasing) about $150 a month |
 | World events and market news | Finnhub general news, GDELT, RSS feeds from major news outlets and central banks (Fed, ECB, NBP) | Before each AI run | Headlines and summaries only; never copy full articles | Premium news API |
@@ -209,7 +225,7 @@ All alerts go to Telegram through a private bot that answers only the owner's ow
 | Near stop | A holding is within 1% of its suggested stop | Immediately, once per holding per day |
 | Stop hit | A holding trades below its suggested stop | Immediately |
 | Red-flag news | Severity 3 news on a held stock (earnings miss, guidance cut, downgrade, fraud, lawsuit) | Next AI run |
-| Big money move | New insider, 13F or Congress trade in a held stock above a set size | Next AI run |
+| Big money move | In a held stock: an insider cluster buy, a CEO or CFO open-market buy or sell above a set size, a new 5% stake (13D or 13G), or a Congress trade above a set size | Next AI run |
 | Key date tomorrow | Central bank decision, inflation report, earnings of a holding, market holiday | 20:00 the day before |
 | Daily wrap | Always on trading days: score, band, top three changes, stops to review | 22:45 |
 | System problem | A data source has failed for more than two runs, or the AI cap is hit | Immediately |
