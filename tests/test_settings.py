@@ -86,3 +86,23 @@ def test_secrets_come_from_environment_and_are_not_in_repr() -> None:
     assert secrets.fred_api_key == ""
     assert "dummy-value" not in repr(secrets)
     assert secrets.database_url == "sqlite:///data/bearproof.db"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[connectors]\nstooq_max_requests_per_minute = 0\n",
+        "[connectors]\nrequest_timeout_seconds = 0\n",
+        "[connectors]\nmax_retries = 11\n",
+        "[connectors]\nretry_backoff_seconds = 30.0\nretry_backoff_max_seconds = 5.0\n",
+    ],
+)
+def test_connector_limits_rejected(tmp_path: Path, text: str) -> None:
+    with pytest.raises(SettingsError):
+        load_settings(write(tmp_path, text))
+
+
+def test_connector_defaults() -> None:
+    c = load_settings(None).connectors
+    assert c.stooq_max_requests_per_minute == 20
+    assert c.max_retries == 3

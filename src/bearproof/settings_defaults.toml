@@ -45,3 +45,12 @@ near_stop_percent = 1.0
 edgar_max_requests_per_second = 10
 # Requests per minute for Finnhub on the free key.
 finnhub_max_requests_per_minute = 60
+# Requests per minute for Stooq. Keep this low: it is a free service run for individuals.
+stooq_max_requests_per_minute = 20
+# Seconds to wait for a data provider before giving up on one request.
+request_timeout_seconds = 15.0
+# How many times a failed request is retried (rate-limit and server errors only).
+max_retries = 3
+# Seconds before the first retry; each further retry waits twice as long, up to the cap.
+retry_backoff_seconds = 2.0
+retry_backoff_max_seconds = 60.0
