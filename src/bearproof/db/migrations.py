@@ -33,7 +33,32 @@ CREATE TABLE holding_history (
 CREATE INDEX idx_holding_history_holding ON holding_history (holding_id, id);
 """
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _HOLDINGS),)
+_PRICES = """
+CREATE TABLE raw_responses (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    source     TEXT NOT NULL,
+    request    TEXT NOT NULL,
+    status     INTEGER NOT NULL,
+    body       TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+CREATE INDEX idx_raw_responses_source ON raw_responses (source, id);
+
+CREATE TABLE latest_prices (
+    ticker         TEXT NOT NULL,
+    exchange       TEXT NOT NULL,
+    price          TEXT NOT NULL,
+    previous_close TEXT,
+    volume         INTEGER,
+    as_of          TEXT NOT NULL,
+    end_of_day     INTEGER NOT NULL CHECK (end_of_day IN (0, 1)),
+    source         TEXT NOT NULL,
+    fetched_at     TEXT NOT NULL,
+    PRIMARY KEY (ticker, exchange)
+);
+"""
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _HOLDINGS), (2, _PRICES))
 
 
 def current_version(conn: sqlite3.Connection) -> int:

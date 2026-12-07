@@ -57,6 +57,11 @@ class AlertSettings:
 class ConnectorSettings:
     edgar_max_requests_per_second: int
     finnhub_max_requests_per_minute: int
+    stooq_max_requests_per_minute: int
+    request_timeout_seconds: float
+    max_retries: int
+    retry_backoff_seconds: float
+    retry_backoff_max_seconds: float
 
 
 @dataclass(frozen=True)
@@ -138,6 +143,18 @@ def _validate(settings: Settings) -> None:
     if c.finnhub_max_requests_per_minute < 1:
         raise SettingsError(
             "Setting 'connectors.finnhub_max_requests_per_minute' must be 1 or more."
+        )
+    if c.stooq_max_requests_per_minute < 1:
+        raise SettingsError("Setting 'connectors.stooq_max_requests_per_minute' must be 1 or more.")
+    if c.request_timeout_seconds <= 0:
+        raise SettingsError("Setting 'connectors.request_timeout_seconds' must be above 0.")
+    if not 0 <= c.max_retries <= 10:
+        raise SettingsError("Setting 'connectors.max_retries' must be between 0 and 10.")
+    if c.retry_backoff_seconds <= 0 or c.retry_backoff_max_seconds < c.retry_backoff_seconds:
+        raise SettingsError(
+            "Settings 'connectors.retry_backoff_seconds' and "
+            "'connectors.retry_backoff_max_seconds' must be above 0, and the maximum "
+            "must not be below the first wait."
         )
     for name in ("quiet_hours_start", "quiet_hours_end", "daily_wrap_time"):
         value = getattr(a, name)
