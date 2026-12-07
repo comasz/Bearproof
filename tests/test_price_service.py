@@ -1,0 +1,146 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from bearproof.connectors.http import ConnectorError
+from bearproof.connectors.price_service import PriceService
+from bearproof.connectors.prices import Quote
+from bearproof.db import connect, migrate
+from bearproof.db.prices import PriceStore
+from bearproof.tickers import Listing
+
+NOW = datetime(2026, 12, 7, 15, 0, tzinfo=UTC)
+ABC = Listing("ABC", "Abc Corp", "NASDAQ")
+DEF = Listing("DEF", "Def SA", "GPW")
+GHI = Listing("GHI", "Ghi Inc", "TSX")
+
+
+def quote(listing: Listing, price: str, source: str, eod: bool = False) -> Quote:
+    return Quote(
+        listing.ticker,
+        listing.exchange,
+        Decimal(price),
+        Decimal("10"),
+        None,
+        datetime(2026, 12, 4, tzinfo=UTC) if eod else NOW,
+        eod,
+        source,
+    )
+
+
+class FakeProvider:
+    def __init__(self, name: str, exchanges: set[str], outcomes: dict[str, object]) -> None:
+        self.name = name
+        self._exchanges = exchanges
+        self._outcomes = outcomes
+        self.calls: list[str] = []
+
+    def supports(self, listing: Listing) -> bool:
+        return listing.exchange in self._exchanges
+
+    def fetch(self, listing: Listing, now: datetime) -> Quote:
+        self.calls.append(listing.ticker)
+        outcome = self._outcomes[listing.ticker]
+        if isinstance(outcome, ConnectorError):
+            raise outcome
+        assert isinstance(outcome, Quote)
+        return outcome
+
+
+def make(*providers: FakeProvider) -> tuple[PriceService, PriceStore]:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    store = PriceStore(conn)
+    return PriceService(list(providers), store, "Europe/Warsaw", lambda: NOW), store
+
+
+def test_fresh_quote_is_returned_and_saved() -> None:
+    primary = FakeProvider("Finnhub", {"NASDAQ"}, {"ABC": quote(ABC, "12.5", "Finnhub")})
+    service, store = make(primary)
+    report = service.refresh([ABC])
+    result = report.results[0]
+    assert result.quote is not None and result.quote.price == Decimal("12.5")
+    assert not result.stale and result.problem is None
+    saved = store.latest("ABC", "NASDAQ")
+    assert saved == result.quote
+
+
+def test_falls_back_to_next_provider() -> None:
+    down = FakeProvider("Finnhub", {"NASDAQ"}, {"ABC": ConnectorError("Finnhub is down.")})
+    backup = FakeProvider("Stooq", {"NASDAQ"}, {"ABC": quote(ABC, "11", "Stooq", eod=True)})
+    service, _ = make(down, backup)
+    result = service.refresh([ABC]).results[0]
+    assert result.quote is not None and result.quote.source == "Stooq"
+    assert not result.stale
+
+
+def test_failure_keeps_last_good_value_marked_stale() -> None:
+    good = FakeProvider("Finnhub", {"NASDAQ"}, {"ABC": quote(ABC, "12.5", "Finnhub")})
+    service, store = make(good)
+    service.refresh([ABC])
+    bad = FakeProvider("Finnhub", {"NASDAQ"}, {"ABC": ConnectorError("Finnhub is down.")})
+    service = PriceService([bad], store, "Europe/Warsaw", lambda: NOW)
+    result = service.refresh([ABC]).results[0]
+    assert result.stale
+    assert result.quote is not None and result.quote.price == Decimal("12.5")
+    assert result.problem is not None
+    text = result.problem.text()
+    assert "Finnhub is down." in text
+    assert "last good price, as of 16:00" in text
+
+
+def test_end_of_day_fallback_names_the_close_date() -> None:
+    first = FakeProvider("Stooq", {"GPW"}, {"DEF": quote(DEF, "7", "Stooq", eod=True)})
+    service, store = make(first)
+    service.refresh([DEF])
+    bad = FakeProvider("Stooq", {"GPW"}, {"DEF": ConnectorError("Stooq is down.")})
+    result = PriceService([bad], store, "Europe/Warsaw", lambda: NOW).refresh([DEF]).results[0]
+    assert result.problem is not None
+    assert "the close of 4 Dec" in result.problem.text()
+
+
+def test_failure_with_nothing_saved_leaves_holding_out() -> None:
+    bad = FakeProvider("Stooq", {"GPW"}, {"DEF": ConnectorError("Stooq is down.")})
+    service, _ = make(bad)
+    result = service.refresh([DEF]).results[0]
+    assert result.quote is None and not result.stale
+    assert result.problem is not None
+    assert "left out of the portfolio value" in result.problem.text()
+
+
+def test_systemic_failure_skips_provider_for_rest_of_run() -> None:
+    blocked = ConnectorError("Stooq is asking for a browser check.", systemic=True)
+    stooq = FakeProvider("Stooq", {"GPW"}, {"DEF": blocked, "JKL": blocked})
+    service, _ = make(stooq)
+    jkl = Listing("JKL", "Jkl SA", "GPW")
+    report = service.refresh([DEF, jkl])
+    assert stooq.calls == ["DEF"]
+    assert report.provider_problems == {"Stooq": "Stooq is asking for a browser check."}
+    assert all(r.quote is None and r.problem is not None for r in report.results)
+    assert "browser check" in report.results[1].problem.text()  # type: ignore[union-attr]
+
+
+def test_exchange_without_provider_is_explained() -> None:
+    service, _ = make(FakeProvider("Stooq", {"GPW"}, {}))
+    result = service.refresh([GHI]).results[0]
+    assert result.problem is not None
+    assert "no free price source for GHI on TSX" in result.problem.text()
+
+
+def test_quotes_lookup_by_ticker_and_exchange() -> None:
+    p = FakeProvider("Finnhub", {"NASDAQ"}, {"ABC": quote(ABC, "12.5", "Finnhub")})
+    service, _ = make(p)
+    assert set(service.refresh([ABC, GHI]).quotes) == {("ABC", "NASDAQ")}
+
+
+def test_store_round_trip_and_raw_responses() -> None:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    store = PriceStore(conn)
+    q = Quote("ABC", "NASDAQ", Decimal("1.230"), None, 5, NOW, False, "Finnhub")
+    store.save_quote(q, NOW)
+    store.save_quote(quote(ABC, "2", "Finnhub"), NOW)
+    latest = store.latest("ABC", "NASDAQ")
+    assert latest is not None and latest.price == Decimal("2")
+    assert store.latest("ABC", "NYSE") is None
+    store.save_raw("Finnhub", "quote ABC", 200, "{}", NOW)
+    assert store.raw_count() == 1 and store.raw_count("Stooq") == 0
