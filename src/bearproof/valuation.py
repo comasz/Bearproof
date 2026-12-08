@@ -64,6 +64,25 @@ class FxRates:
         return self.to_base(amount, source) / self.rate_to_base(target)
 
 
+def fx_rates_from_pln(base: str, pln_per_unit: Mapping[str, Decimal], as_of: datetime) -> FxRates:
+    """Build ``FxRates`` from official zloty rates (zloty per one unit of each currency).
+
+    For a base other than the zloty, each rate is a cross rate through the zloty, and the
+    zloty itself becomes a foreign currency. Raises ``MissingRateError`` when the base
+    currency has no rate, since nothing could then be valued.
+    """
+    code = _code(base)
+    if code == "PLN":
+        return FxRates(code, dict(pln_per_unit), as_of)
+    try:
+        base_in_pln = pln_per_unit[code]
+    except KeyError:
+        raise MissingRateError(f"We have no exchange rate for {code} to PLN yet.") from None
+    rates = {cur: rate / base_in_pln for cur, rate in pln_per_unit.items() if cur != code}
+    rates["PLN"] = Decimal(1) / base_in_pln
+    return FxRates(code, rates, as_of)
+
+
 @dataclass(frozen=True)
 class HoldingValue:
     holding: Holding

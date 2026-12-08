@@ -4,7 +4,13 @@ from decimal import Decimal as D
 import pytest
 
 from bearproof.db.holdings import Holding
-from bearproof.valuation import FxRates, MissingRateError, value_holding, value_portfolio
+from bearproof.valuation import (
+    FxRates,
+    MissingRateError,
+    fx_rates_from_pln,
+    value_holding,
+    value_portfolio,
+)
 
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
 FX = FxRates("PLN", {"USD": D("4.00"), "gbp": D("5.00")}, NOW)
@@ -74,3 +80,24 @@ def test_portfolio_shares_and_exclusions() -> None:
 def test_empty_portfolio() -> None:
     p = value_portfolio([], {}, FX)
     assert p.total_base == 0 and p.holdings == ()
+
+
+def test_rates_from_official_zloty_table() -> None:
+    fx = fx_rates_from_pln("pln", {"USD": D("4.00"), "EUR": D("4.50")}, NOW)
+    assert fx.base == "PLN"
+    assert fx.to_base(D(10), "EUR") == D(45)
+
+
+def test_rates_from_official_table_for_another_base() -> None:
+    fx = fx_rates_from_pln("USD", {"USD": D("4.00"), "EUR": D("5.00")}, NOW)
+    assert fx.base == "USD"
+    assert fx.rate_to_base("EUR") == D("1.25")
+    assert fx.rate_to_base("PLN") == D("0.25")
+    assert fx.rate_to_base("USD") == 1
+    # A holding priced in euros is valued in dollars through the zloty.
+    assert fx.convert(D(80), "EUR", "PLN") == D(400)
+
+
+def test_rates_from_official_table_without_the_base() -> None:
+    with pytest.raises(MissingRateError, match="XYZ"):
+        fx_rates_from_pln("XYZ", {"USD": D("4.00")}, NOW)
