@@ -16,6 +16,7 @@ from bearproof.asof import format_as_of
 from bearproof.connectors.http import ConnectorError
 from bearproof.connectors.prices import PriceProvider, Quote
 from bearproof.db.prices import PriceStore
+from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.messages import Message
 from bearproof.tickers import Listing
 
@@ -98,5 +99,11 @@ class PriceService:
             label = f"the close of {last.as_of.day} {last.as_of:%b}"
         else:
             label = format_as_of(last.as_of, self._timezone, self._clock())
-        effect = f"Showing the last good price, {label}. It may be out of date."
+        if last.source == MANUAL_SOURCE:
+            effect = f"Showing the price you entered by hand, {label}."
+            if not reasons:
+                effect += " It stays until you enter a newer one."
+                retry = "Enter a new price when you want to refresh it."
+        else:
+            effect = f"Showing the last good price, {label}. It may be out of date."
         return PriceResult(listing, last, stale=True, problem=Message(what, effect, retry))
