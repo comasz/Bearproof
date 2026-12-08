@@ -159,7 +159,7 @@ Everything below is free. Each source sits behind its own small connector, so a 
 | Congress trades | Official House Clerk and Senate financial disclosure sites | Daily | Filed weeks after the trade; often PDFs that need parsing. Module off by default; personal, non-commercial use only (see [legal-and-compliance.md](legal-and-compliance.md)) | [Quiver API](https://api.quiverquant.com/) from $30 a month |
 | Options flow and dark pool ("whales") | Not available free in real time; use the Cboe end-of-day ratios above | Daily | Treat as background only | [Unusual Whales API](https://unusualwhales.substack.com/p/unusual-whales-api-prices-increasing) about $150 a month |
 | World events and market news | Finnhub general news, GDELT, RSS feeds from major news outlets and central banks (Fed, ECB, NBP) | Before each AI run | Headlines and summaries only; never copy full articles | Premium news API |
-| PLN exchange rates | NBP official API | Daily, plus live FX for display | The official NBP rate is what Polish tax uses | Not needed |
+| PLN exchange rates | NBP official API (table A, no key) | Daily, plus live FX for display | The official NBP rate is what Polish tax uses. Every published rate is kept, so the rate from the business day before any past trade can be looked up; a day with no table (weekend, holiday) is normal, not an error. A failed fetch keeps the stored rates and marks them out of date after a few days. NBP allows at most 93 days per request, so history is fetched in pieces | Not needed |
 | Key dates | Fed, ECB and NBP meeting calendars, FRED release calendar, earnings dates from Finnhub, exchange holiday calendars | Weekly | Store holidays and half days per exchange | Not needed |
 
 **Implementation rules:**
