@@ -58,10 +58,17 @@ class ConnectorSettings:
     edgar_max_requests_per_second: int
     finnhub_max_requests_per_minute: int
     stooq_max_requests_per_minute: int
+    nbp_max_requests_per_minute: int
     request_timeout_seconds: float
     max_retries: int
     retry_backoff_seconds: float
     retry_backoff_max_seconds: float
+
+
+@dataclass(frozen=True)
+class FxSettings:
+    backfill_days: int
+    stale_after_days: int
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,7 @@ class Settings:
     ai: AiSettings
     alerts: AlertSettings
     connectors: ConnectorSettings
+    fx: FxSettings
 
 
 @dataclass(frozen=True)
@@ -146,6 +154,12 @@ def _validate(settings: Settings) -> None:
         )
     if c.stooq_max_requests_per_minute < 1:
         raise SettingsError("Setting 'connectors.stooq_max_requests_per_minute' must be 1 or more.")
+    if c.nbp_max_requests_per_minute < 1:
+        raise SettingsError("Setting 'connectors.nbp_max_requests_per_minute' must be 1 or more.")
+    if not 1 <= settings.fx.backfill_days <= 3660:
+        raise SettingsError("Setting 'fx.backfill_days' must be between 1 and 3660.")
+    if not 1 <= settings.fx.stale_after_days <= 60:
+        raise SettingsError("Setting 'fx.stale_after_days' must be between 1 and 60.")
     if c.request_timeout_seconds <= 0:
         raise SettingsError("Setting 'connectors.request_timeout_seconds' must be above 0.")
     if not 0 <= c.max_retries <= 10:
@@ -195,6 +209,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         ai=_build(AiSettings, data["ai"], "ai"),
         alerts=_build(AlertSettings, data["alerts"], "alerts"),
         connectors=_build(ConnectorSettings, data["connectors"], "connectors"),
+        fx=_build(FxSettings, data["fx"], "fx"),
     )
     _validate(settings)
     return settings

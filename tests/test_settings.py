@@ -92,6 +92,10 @@ def test_secrets_come_from_environment_and_are_not_in_repr() -> None:
     "text",
     [
         "[connectors]\nstooq_max_requests_per_minute = 0\n",
+        "[connectors]\nnbp_max_requests_per_minute = 0\n",
+        "[fx]\nbackfill_days = 0\n",
+        "[fx]\nstale_after_days = 0\n",
+        "[fx]\nstale_after_days = 90\n",
         "[connectors]\nrequest_timeout_seconds = 0\n",
         "[connectors]\nmax_retries = 11\n",
         "[connectors]\nretry_backoff_seconds = 30.0\nretry_backoff_max_seconds = 5.0\n",
@@ -106,3 +110,10 @@ def test_connector_defaults() -> None:
     c = load_settings(None).connectors
     assert c.stooq_max_requests_per_minute == 20
     assert c.max_retries == 3
+
+
+def test_fx_defaults() -> None:
+    s = load_settings(None)
+    assert s.connectors.nbp_max_requests_per_minute == 20
+    assert s.fx.backfill_days == 90
+    assert s.fx.stale_after_days == 5

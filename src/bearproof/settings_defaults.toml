@@ -47,6 +47,8 @@ edgar_max_requests_per_second = 10
 finnhub_max_requests_per_minute = 60
 # Requests per minute for Stooq. Keep this low: it is a free service run for individuals.
 stooq_max_requests_per_minute = 20
+# Requests per minute for the National Bank of Poland exchange-rate service.
+nbp_max_requests_per_minute = 20
 # Seconds to wait for a data provider before giving up on one request.
 request_timeout_seconds = 15.0
 # How many times a failed request is retried (rate-limit and server errors only).
@@ -54,3 +56,10 @@ max_retries = 3
 # Seconds before the first retry; each further retry waits twice as long, up to the cap.
 retry_backoff_seconds = 2.0
 retry_backoff_max_seconds = 60.0
+
+[fx]
+# On the first run, fetch official exchange rates this many days back.
+backfill_days = 90
+# Rates older than this many days are marked out of date. NBP publishes only on Polish
+# business days, so a long weekend or holiday gap of up to four days is normal.
+stale_after_days = 5

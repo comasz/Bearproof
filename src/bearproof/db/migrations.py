@@ -58,7 +58,18 @@ CREATE TABLE latest_prices (
 );
 """
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _HOLDINGS), (2, _PRICES))
+_FX_RATES = """
+CREATE TABLE fx_rates (
+    currency       TEXT NOT NULL,
+    effective_date TEXT NOT NULL,
+    pln_per_unit   TEXT NOT NULL,
+    table_no       TEXT NOT NULL,
+    fetched_at     TEXT NOT NULL,
+    PRIMARY KEY (currency, effective_date)
+);
+"""
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _HOLDINGS), (2, _PRICES), (3, _FX_RATES))
 
 
 def current_version(conn: sqlite3.Connection) -> int:
