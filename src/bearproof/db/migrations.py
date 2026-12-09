@@ -69,7 +69,24 @@ CREATE TABLE fx_rates (
 );
 """
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _HOLDINGS), (2, _PRICES), (3, _FX_RATES))
+_COLLECTOR_RUNS = """
+CREATE TABLE collector_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    collector   TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    outcome     TEXT NOT NULL CHECK (outcome IN ('ok', 'problem', 'failed')),
+    summary     TEXT NOT NULL
+);
+CREATE INDEX idx_collector_runs_collector ON collector_runs (collector, started_at);
+"""
+
+MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, _HOLDINGS),
+    (2, _PRICES),
+    (3, _FX_RATES),
+    (4, _COLLECTOR_RUNS),
+)
 
 
 def current_version(conn: sqlite3.Connection) -> int:
