@@ -26,6 +26,8 @@ Use [Task](https://taskfile.dev) (go-task) with a single `Taskfile.yml` at the r
 | `paper-run` | Run the bot against the paper broker adapter for one cycle | Paper only, by design |
 | `tax-export-sample` | Produce a tax export from synthetic test trades | Never real data |
 
+**What `fetch-data` does today:** it reads your holdings, fetches a price for each one (Finnhub for US stocks when `BEARPROOF_FINNHUB_API_KEY` is set, Stooq for the rest), then fetches the official NBP exchange rates, and prints a short plain-language report. Keys are read from your `.env` file and are never printed. Each provider has its own request limit from `settings.toml`. A provider that is blocked or rejects the key is reported once, and the last good prices stay in place, marked out of date. The exit code is 0 when the run finished (even with provider problems, which are in the report) and 1 when it could not run or a step failed unexpectedly. Collectors for later phases are added to the same task as they are built.
+
 **Tasks that must never exist:** anything that places, modifies or cancels live orders; anything that prints secrets or the `.env` file; anything that publishes data, scores or signals anywhere.
 
 ## Read-only MCP server for the dashboard (later phase)
