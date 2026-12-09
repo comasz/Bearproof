@@ -1,5 +1,8 @@
 version: "3"
 
+# Keys come from your local .env (never committed); a missing file is fine.
+dotenv: [".env"]
+
 vars:
   VENV: .venv
   PY: "{{.VENV}}/bin/python"
@@ -48,3 +51,8 @@ tasks:
     desc: Fail if data files, databases, logs or exports are tracked by git
     cmds:
       - "{{.PY}} -m scripts.check_data"
+
+  fetch-data:
+    desc: Run every collector once (prices, exchange rates), writing to the local database
+    cmds:
+      - "{{.PY}} -m bearproof.fetch_data"
