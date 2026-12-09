@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import time
 
 
 @dataclass(frozen=True)
@@ -19,18 +20,49 @@ class Exchange:
     currency: str
     finnhub_suffix: str = ""
     quoted_in_minor_units: bool = False
+    # Where the exchange is, and when its regular session ends there. Half days and
+    # holidays are not modelled here; a run on a closed day just finds the last close.
+    timezone: str = "UTC"
+    close: time = time(16, 0)
 
+
+NEW_YORK = "America/New_York"
 
 EXCHANGES: dict[str, Exchange] = {
     e.code: e
     for e in (
-        Exchange("NYSE", "New York Stock Exchange", "US", "USD"),
-        Exchange("NASDAQ", "Nasdaq", "US", "USD"),
-        Exchange("ARCA", "NYSE Arca", "US", "USD"),
-        Exchange("TSX", "Toronto Stock Exchange", "CA", "CAD", ".TO"),
-        Exchange("GPW", "Warsaw Stock Exchange", "PL", "PLN", ".WA"),
-        Exchange("XETRA", "Xetra (Frankfurt)", "DE", "EUR", ".DE"),
-        Exchange("LSE", "London Stock Exchange", "GB", "GBP", ".L", quoted_in_minor_units=True),
+        Exchange("NYSE", "New York Stock Exchange", "US", "USD", timezone=NEW_YORK),
+        Exchange("NASDAQ", "Nasdaq", "US", "USD", timezone=NEW_YORK),
+        Exchange("ARCA", "NYSE Arca", "US", "USD", timezone=NEW_YORK),
+        Exchange("TSX", "Toronto Stock Exchange", "CA", "CAD", ".TO", timezone="America/Toronto"),
+        Exchange(
+            "GPW",
+            "Warsaw Stock Exchange",
+            "PL",
+            "PLN",
+            ".WA",
+            timezone="Europe/Warsaw",
+            close=time(17, 0),
+        ),
+        Exchange(
+            "XETRA",
+            "Xetra (Frankfurt)",
+            "DE",
+            "EUR",
+            ".DE",
+            timezone="Europe/Berlin",
+            close=time(17, 30),
+        ),
+        Exchange(
+            "LSE",
+            "London Stock Exchange",
+            "GB",
+            "GBP",
+            ".L",
+            quoted_in_minor_units=True,
+            timezone="Europe/London",
+            close=time(16, 30),
+        ),
     )
 }
 

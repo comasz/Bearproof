@@ -6,6 +6,11 @@ exchange rates. The services it calls already keep the last good value when a fe
 fails, so a failing provider never blanks anything; here the outcome is written out so
 the owner can read it. Keys are only handed to the connectors and never printed.
 
+Every step writes a run record (when it ran and whether everything updated), so the app
+can show when data was last collected. ``--if-due`` runs only the collectors whose
+scheduled time has passed (see ``bearproof.schedule``); it is meant to be started every
+few minutes by cron or a systemd timer and does nothing when nothing is due.
+
 ``python -m bearproof.fetch_data`` exits with 0 when the run completed (even if a
 provider had problems, which are reported), and with 1 when it could not run at all or
 a step failed unexpectedly.
@@ -13,14 +18,16 @@ a step failed unexpectedly.
 
 from __future__ import annotations
 
+import argparse
 import sqlite3
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from bearproof.asof import format_as_of
 from bearproof.connectors.fx import NbpClient
 from bearproof.connectors.fx_service import FxReport, FxService
 from bearproof.connectors.http import (
@@ -31,12 +38,20 @@ from bearproof.connectors.http import (
     Transport,
     UrllibTransport,
 )
-from bearproof.connectors.price_service import PriceService, RefreshReport
+from bearproof.connectors.price_service import PriceResult, PriceService, RefreshReport
 from bearproof.connectors.prices import US_EXCHANGES, FinnhubClient, PriceProvider, StooqClient
 from bearproof.db import DatabaseError, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
+from bearproof.db.status import CollectorRun, Outcome, RunStatusStore
 from bearproof.messages import Message, missing_key
+from bearproof.schedule import (
+    FX_COLLECTOR,
+    PRICES_PREFIX,
+    due_collectors,
+    exchange_of,
+    prices_collector,
+)
 from bearproof.settings import Secrets, Settings, SettingsError, load_secrets, load_settings
 from bearproof.tickers import EXCHANGES, Listing
 
@@ -55,11 +70,16 @@ class FetchReport:
     # True when a step crashed for a reason we did not anticipate.
     failed: bool = False
     skipped_holdings: tuple[str, ...] = field(default=())
+    # False when a scheduled run had no reason to touch that part.
+    ran_prices: bool = True
+    ran_fx: bool = True
 
     def text(self) -> str:
         lines: list[str] = []
-        lines += self._price_lines()
-        lines += self._fx_lines()
+        if self.ran_prices:
+            lines += self._price_lines()
+        if self.ran_fx:
+            lines += ([""] if lines else []) + self._fx_lines()
         for note in self.notes:
             lines += ["", note.text()]
         return "\n".join(lines).strip() + "\n"
@@ -94,7 +114,7 @@ class FetchReport:
         return lines
 
     def _fx_lines(self) -> list[str]:
-        lines = ["", "Exchange rates"]
+        lines = ["Exchange rates"]
         fx = self.fx
         if fx is None:
             lines.append("  Not updated this time (see below).")
@@ -148,6 +168,20 @@ def _unexpected(step: str, exc: Exception) -> Message:
     )
 
 
+def _price_outcome(results: Sequence[PriceResult]) -> tuple[Outcome, str]:
+    fresh = sum(1 for r in results if r.problem is None)
+    outcome: Outcome = "ok" if fresh == len(results) else "problem"
+    return outcome, f"{fresh} of {len(results)} prices are up to date."
+
+
+def _fx_outcome(fx: FxReport) -> tuple[Outcome, str]:
+    if fx.problem is not None:
+        return "problem", fx.problem.what
+    if fx.latest is None:
+        return "problem", "No exchange rates are saved yet."
+    return "ok", f"Official rates of {_day(fx.latest)} are the newest saved."
+
+
 def run_fetch(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -156,8 +190,13 @@ def run_fetch(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Sleeper,
+    only: Collection[str] | None = None,
 ) -> FetchReport:
-    """Refresh prices for every holding, then the exchange rates. Writes to ``conn``."""
+    """Refresh prices for the holdings, then the exchange rates. Writes to ``conn``.
+
+    ``only`` names the collectors to run (``"fx"`` and ``"prices:<exchange>"``); the default
+    runs everything. Each collector that runs leaves a record in the run history.
+    """
     timezone = settings.general.timezone
     try:
         ZoneInfo(timezone)
@@ -167,70 +206,164 @@ def run_fetch(
             "Use a name like Europe/Warsaw."
         ) from None
     listings, skipped = listings_from_holdings(conn)
+    run_prices = only is None or any(c.startswith(PRICES_PREFIX) for c in only)
+    run_fx = only is None or FX_COLLECTOR in only
+    if only is not None:
+        listings = [x for x in listings if prices_collector(x.exchange) in only]
     prices_store = PriceStore(conn)
+    status = RunStatusStore(conn)
     notes: list[Message] = []
     failed = False
 
     prices: RefreshReport | None = None
-    if (
-        listings
-        and not secrets.finnhub_api_key
-        and any(x.exchange in US_EXCHANGES for x in listings)
-    ):
-        notes.append(missing_key(FINNHUB_KEY_NAME))
-    providers: list[PriceProvider] = [
-        FinnhubClient(
-            build_http(
-                transport, settings, settings.connectors.finnhub_max_requests_per_minute, sleep
+    if run_prices:
+        if (
+            listings
+            and not secrets.finnhub_api_key
+            and any(x.exchange in US_EXCHANGES for x in listings)
+        ):
+            notes.append(missing_key(FINNHUB_KEY_NAME))
+        providers: list[PriceProvider] = [
+            FinnhubClient(
+                build_http(
+                    transport, settings, settings.connectors.finnhub_max_requests_per_minute, sleep
+                ),
+                secrets.finnhub_api_key,
+                prices_store.save_raw,
             ),
-            secrets.finnhub_api_key,
-            prices_store.save_raw,
-        ),
-        StooqClient(
-            build_http(
-                transport, settings, settings.connectors.stooq_max_requests_per_minute, sleep
+            StooqClient(
+                build_http(
+                    transport, settings, settings.connectors.stooq_max_requests_per_minute, sleep
+                ),
+                prices_store.save_raw,
             ),
-            prices_store.save_raw,
-        ),
-    ]
-    try:
-        prices = PriceService(providers, prices_store, timezone, clock).refresh(listings)
-    except Exception as exc:  # one broken step must not stop the exchange rates
-        notes.append(_unexpected("The price update", exc))
-        failed = True
+        ]
+        started = clock()
+        try:
+            prices = PriceService(providers, prices_store, timezone, clock).refresh(listings)
+        except Exception as exc:  # one broken step must not stop the exchange rates
+            notes.append(_unexpected("The price update", exc))
+            failed = True
+        finished = clock()
+        for code in sorted({x.exchange for x in listings}):
+            if prices is None:
+                outcome: Outcome = "failed"
+                summary = "The price update stopped because of an unexpected problem."
+            else:
+                outcome, summary = _price_outcome(
+                    [r for r in prices.results if r.listing.exchange == code]
+                )
+            status.record(CollectorRun(prices_collector(code), started, finished, outcome, summary))
 
     fx: FxReport | None = None
-    nbp_http = build_http(
-        transport, settings, settings.connectors.nbp_max_requests_per_minute, sleep
+    if run_fx:
+        nbp_http = build_http(
+            transport, settings, settings.connectors.nbp_max_requests_per_minute, sleep
+        )
+        started = clock()
+        try:
+            fx = FxService(
+                NbpClient(nbp_http, prices_store.save_raw),
+                FxStore(conn),
+                timezone,
+                settings.fx.backfill_days,
+                settings.fx.stale_after_days,
+                clock,
+            ).refresh()
+        except Exception as exc:
+            notes.append(_unexpected("The exchange-rate update", exc))
+            failed = True
+        if fx is None:
+            fx_outcome: Outcome = "failed"
+            fx_summary = "The exchange-rate update stopped because of an unexpected problem."
+        else:
+            fx_outcome, fx_summary = _fx_outcome(fx)
+        status.record(CollectorRun(FX_COLLECTOR, started, clock(), fx_outcome, fx_summary))
+
+    return FetchReport(
+        len(listings), prices, fx, tuple(notes), failed, tuple(skipped), run_prices, run_fx
     )
-    try:
-        fx = FxService(
-            NbpClient(nbp_http, prices_store.save_raw),
-            FxStore(conn),
-            timezone,
-            settings.fx.backfill_days,
-            settings.fx.stale_after_days,
-            clock,
-        ).refresh()
-    except Exception as exc:
-        notes.append(_unexpected("The exchange-rate update", exc))
-        failed = True
-
-    return FetchReport(len(listings), prices, fx, tuple(notes), failed, tuple(skipped))
 
 
-def main() -> int:
+def _collector_name(collector: str) -> str:
+    exchange = exchange_of(collector)
+    return "Exchange rates" if exchange is None else f"Prices ({exchange})"
+
+
+_OUTCOME_WORDS: dict[str, str] = {
+    "ok": "all updated",
+    "problem": "finished with problems",
+    "failed": "did not complete",
+}
+
+
+def status_lines(runs: Sequence[CollectorRun], timezone: str, now: datetime) -> list[str]:
+    """One plain line per collector: how its latest run went and when."""
+    return [
+        f"  {_collector_name(r.collector)}: {_OUTCOME_WORDS[r.outcome]} "
+        f"({format_as_of(r.finished_at, timezone, now)}). {r.summary}"
+        for r in runs
+    ]
+
+
+def run_due(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    secrets: Secrets,
+    transport: Transport,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sleep: Sleeper,
+) -> tuple[FetchReport | None, str]:
+    """Run only what is due. Returns the report (``None`` if nothing was due) and the text."""
+    now = clock()
+    listings, _ = listings_from_holdings(conn)
+    due = due_collectors(
+        settings.schedule, RunStatusStore(conn), now, {x.exchange for x in listings}
+    )
+    if not due:
+        lines = ["Nothing is due right now."]
+        recent = status_lines(RunStatusStore(conn).latest_runs(), settings.general.timezone, now)
+        if recent:
+            lines += ["", "Latest runs", *recent]
+        return None, "\n".join(lines) + "\n"
+    report = run_fetch(
+        conn,
+        settings,
+        secrets,
+        transport,
+        clock=clock,
+        sleep=sleep,
+        only={item.collector for item in due},
+    )
+    return report, report.text()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="fetch-data", description="Fetch prices and exchange rates once."
+    )
+    parser.add_argument(
+        "--if-due",
+        action="store_true",
+        help="run only what is scheduled and not yet done (for cron or a timer)",
+    )
+    args = parser.parse_args(argv)
     try:
         settings = load_settings()
         secrets = load_secrets()
         conn = connect(secrets.database_url)
         migrate(conn)
-        report = run_fetch(conn, settings, secrets, UrllibTransport(), sleep=time.sleep)
+        if args.if_due:
+            report, text = run_due(conn, settings, secrets, UrllibTransport(), sleep=time.sleep)
+        else:
+            report = run_fetch(conn, settings, secrets, UrllibTransport(), sleep=time.sleep)
+            text = report.text()
     except (SettingsError, DatabaseError) as exc:
         print(f"Could not fetch data. {exc}", file=sys.stderr)
         return 1
-    print(report.text(), end="")
-    return 1 if report.failed else 0
+    print(text, end="")
+    return 1 if report is not None and report.failed else 0
 
 
 if __name__ == "__main__":

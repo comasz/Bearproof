@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -9,7 +9,8 @@ from bearproof.connectors.http import ConnectorError, Response
 from bearproof.db import Holding, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
-from bearproof.fetch_data import listings_from_holdings, run_fetch
+from bearproof.db.status import RunStatusStore
+from bearproof.fetch_data import listings_from_holdings, run_due, run_fetch
 from bearproof.settings import Secrets, load_settings
 from tests.fakes import FakeClock, FakeTransport, ok
 
@@ -191,3 +192,126 @@ def test_bad_time_zone_is_a_plain_settings_error() -> None:
     bad = replace(settings, general=replace(settings.general, timezone="Mars/Base"))
     with pytest.raises(SettingsError, match="not known"):
         run_fetch(conn, bad, Secrets(), FakeTransport(router=router()), sleep=FakeClock().sleep)
+
+
+# --- run records and the schedule ---
+
+
+def outcomes(conn) -> dict[str, str]:
+    return {r.collector: r.outcome for r in RunStatusStore(conn).latest_runs()}
+
+
+def test_every_collector_that_ran_leaves_a_record() -> None:
+    conn = setup(ABC, DEF)
+    run(conn, FakeTransport(router=router()))
+    assert outcomes(conn) == {"fx": "ok", "prices:GPW": "ok", "prices:NASDAQ": "ok"}
+    last = RunStatusStore(conn).last_run("prices:GPW")
+    assert last and last.started_at == NOW
+    assert last.summary == "1 of 1 prices are up to date."
+    fx = RunStatusStore(conn).last_run("fx")
+    assert fx and fx.summary == "Official rates of 7 Dec 2026 are the newest saved."
+
+
+def test_a_blocked_provider_marks_only_its_exchange_as_a_problem() -> None:
+    conn = setup(ABC, DEF)
+    blocked = ok("<html>check your browser</html>")
+    run(conn, FakeTransport(router=router(stooq=blocked)))
+    assert outcomes(conn) == {"fx": "ok", "prices:GPW": "problem", "prices:NASDAQ": "ok"}
+
+
+def test_a_crashed_step_is_recorded_as_failed_and_the_other_step_still_records() -> None:
+    conn = setup(ABC)
+
+    def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "finnhub" in url:
+            raise RuntimeError("boom")
+        return router()(url, params)
+
+    run(conn, FakeTransport(router=route))
+    assert outcomes(conn) == {"fx": "ok", "prices:NASDAQ": "failed"}
+    assert "boom" not in RunStatusStore(conn).last_run("prices:NASDAQ").summary
+
+
+def test_a_rate_outage_is_recorded_as_a_problem() -> None:
+    conn = setup()
+
+    def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        return ConnectorError("The data provider could not be reached.")
+
+    run(conn, FakeTransport(router=route))
+    assert outcomes(conn) == {"fx": "problem"}
+
+
+def test_only_the_named_collectors_run() -> None:
+    conn = setup(ABC, DEF)
+    transport = FakeTransport(router=router())
+    report = run_fetch(
+        conn,
+        load_settings(),
+        Secrets(finnhub_api_key=KEY),
+        transport,
+        clock=lambda: NOW,
+        sleep=FakeClock().sleep,
+        only={"prices:GPW"},
+    )
+    assert [c.url for c in transport.calls if "finnhub" in c.url or "nbp" in c.url] == []
+    assert outcomes(conn) == {"prices:GPW": "ok"}
+    assert PriceStore(conn).latest("ABC", "NASDAQ") is None
+    text = report.text()
+    assert "Prices" in text and "Exchange rates" not in text
+    assert not report.ran_fx
+
+
+def due(conn, transport: FakeTransport, now: datetime):
+    return run_due(
+        conn,
+        load_settings(),
+        Secrets(finnhub_api_key=KEY),
+        transport,
+        clock=lambda: now,
+        sleep=FakeClock().sleep,
+    )
+
+
+def test_due_run_fetches_everything_once_then_has_nothing_to_do() -> None:
+    conn = setup(ABC, DEF)
+    first_transport = FakeTransport(router=router())
+    report, text = due(conn, first_transport, NOW)
+    assert report is not None and not report.failed
+    assert "2 of 2 prices are up to date." in text
+    assert outcomes(conn) == {"fx": "ok", "prices:GPW": "ok", "prices:NASDAQ": "ok"}
+
+    second_transport = FakeTransport(router=router())
+    report, text = due(conn, second_transport, NOW + timedelta(minutes=10))
+    assert report is None
+    assert second_transport.calls == []
+    assert text.startswith("Nothing is due right now.")
+    assert "Prices (GPW): all updated (as of 16:00). 1 of 1 prices are up to date." in text
+    assert "Exchange rates: all updated" in text
+
+
+def test_due_run_retries_only_what_had_a_problem_after_the_pause() -> None:
+    conn = setup(ABC, DEF)
+    blocked = ok("<html>check your browser</html>")
+    due(conn, FakeTransport(router=router(stooq=blocked)), NOW)
+
+    soon = FakeTransport(router=router())
+    report, _ = due(conn, soon, NOW + timedelta(minutes=30))
+    assert report is None and soon.calls == []
+
+    later = FakeTransport(router=router())
+    report, text = due(conn, later, NOW + timedelta(minutes=61))
+    assert report is not None
+    assert [c for c in later.calls if "finnhub" in c.url or "nbp" in c.url] == []
+    assert "1 of 1 prices are up to date." in text
+    assert "Exchange rates" not in text
+    assert outcomes(conn)["prices:GPW"] == "ok"
+
+
+def test_due_run_with_nothing_recorded_and_no_holdings_only_needs_the_rates() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report, text = due(conn, transport, NOW)
+    assert report is not None and not report.ran_prices
+    assert text.startswith("Exchange rates")
+    assert outcomes(conn) == {"fx": "ok"}
