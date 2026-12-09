@@ -166,6 +166,7 @@ Everything below is free. Each source sits behind its own small connector, so a 
 
 - Every connector stores the raw response with a timestamp before anything is calculated, so numbers can be re-checked later.
 - Respect each source's rate limit with a queue and back-off. A failed fetch keeps the last good value and marks it stale; it never blanks the dashboard.
+- One command, `task fetch-data`, runs every collector once and prints what worked and what did not in plain words. A provider that fails for a repeating reason is reported once per run, not once per holding.
 - Keep all API keys in environment variables or a secrets store, never in the code repository.
 - Every user registers their own keys. Never commit downloaded data, caches or exports, and never redistribute data.
 - Keep third-party copyrighted series (such as the ICE BofA high-yield spread on FRED) inside the private dashboard only.
