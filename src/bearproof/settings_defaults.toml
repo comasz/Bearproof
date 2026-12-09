@@ -63,3 +63,16 @@ backfill_days = 90
 # Rates older than this many days are marked out of date. NBP publishes only on Polish
 # business days, so a long weekend or holiday gap of up to four days is normal.
 stale_after_days = 5
+
+[schedule]
+# End-of-day prices are fetched this many minutes after each exchange closes, so the
+# closing figures have been published. Weekends are skipped.
+prices_after_close_minutes = 30
+# The National Bank of Poland publishes its rates around midday on Polish business days.
+# This is the time of day (Warsaw time, 24-hour clock) when the check starts.
+fx_check_time = "13:00"
+# When a scheduled run finishes with a problem, try again after this many minutes ...
+retry_after_minutes = 60
+# ... but make at most this many attempts for one scheduled time. The next scheduled
+# time starts fresh.
+max_attempts = 3

@@ -72,6 +72,14 @@ class FxSettings:
 
 
 @dataclass(frozen=True)
+class ScheduleSettings:
+    prices_after_close_minutes: int
+    fx_check_time: str
+    retry_after_minutes: int
+    max_attempts: int
+
+
+@dataclass(frozen=True)
 class Settings:
     general: GeneralSettings
     congress: CongressSettings
@@ -79,6 +87,7 @@ class Settings:
     alerts: AlertSettings
     connectors: ConnectorSettings
     fx: FxSettings
+    schedule: ScheduleSettings
 
 
 @dataclass(frozen=True)
@@ -171,19 +180,25 @@ def _validate(settings: Settings) -> None:
             "must not be below the first wait."
         )
     for name in ("quiet_hours_start", "quiet_hours_end", "daily_wrap_time"):
-        value = getattr(a, name)
-        try:
-            hour, minute = value.split(":")
-            ok = (
-                len(hour) == 2
-                and len(minute) == 2
-                and 0 <= int(hour) < 24
-                and 0 <= int(minute) < 60
-            )
-        except ValueError:
-            ok = False
-        if not ok:
-            raise SettingsError(f"Setting 'alerts.{name}' must look like 07:30, got '{value}'.")
+        _check_clock("alerts", name, getattr(a, name))
+    sc = settings.schedule
+    if not 0 <= sc.prices_after_close_minutes <= 720:
+        raise SettingsError("Setting 'schedule.prices_after_close_minutes' must be 0 to 720.")
+    _check_clock("schedule", "fx_check_time", sc.fx_check_time)
+    if not 1 <= sc.retry_after_minutes <= 1440:
+        raise SettingsError("Setting 'schedule.retry_after_minutes' must be between 1 and 1440.")
+    if not 1 <= sc.max_attempts <= 10:
+        raise SettingsError("Setting 'schedule.max_attempts' must be between 1 and 10.")
+
+
+def _check_clock(section: str, name: str, value: str) -> None:
+    try:
+        hour, minute = value.split(":")
+        ok = len(hour) == 2 and len(minute) == 2 and 0 <= int(hour) < 24 and 0 <= int(minute) < 60
+    except ValueError:
+        ok = False
+    if not ok:
+        raise SettingsError(f"Setting '{section}.{name}' must look like 07:30, got '{value}'.")
 
 
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
@@ -210,6 +225,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         alerts=_build(AlertSettings, data["alerts"], "alerts"),
         connectors=_build(ConnectorSettings, data["connectors"], "connectors"),
         fx=_build(FxSettings, data["fx"], "fx"),
+        schedule=_build(ScheduleSettings, data["schedule"], "schedule"),
     )
     _validate(settings)
     return settings
