@@ -56,3 +56,8 @@ tasks:
     desc: Run every collector once (prices, exchange rates), writing to the local database
     cmds:
       - "{{.PY}} -m bearproof.fetch_data"
+
+  fetch-due:
+    desc: Run only the collectors whose scheduled time has passed (start it every few minutes)
+    cmds:
+      - "{{.PY}} -m bearproof.fetch_data --if-due"
