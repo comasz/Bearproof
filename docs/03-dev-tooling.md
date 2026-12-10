@@ -22,7 +22,9 @@ Use [Task](https://taskfile.dev) (go-task) with a single `Taskfile.yml` at the r
 | `fetch-data` | Run every collector once, writing to the local database | Respects rate limits |
 | `fetch-due` | Run only the collectors whose scheduled time has passed | Safe to start every few minutes; does nothing when nothing is due |
 | `score-now` | Recalculate the risk score from stored data and print a plain summary | Read only |
-| `dashboard` | Start the web dashboard locally | |
+| `create-login` | Create the dashboard login: a password and an authenticator app | Run on the host machine only. Add `--replace` to reset it |
+| `unlock-login` | End a sign-in pause caused by repeated wrong passwords | |
+| `dashboard` | Start the web dashboard | Listens on this machine only; put an HTTPS proxy in front |
 | `backtest` | Run the backtester over a given date range | Needs a longer timeout |
 | `paper-run` | Run the bot against the paper broker adapter for one cycle | Paper only, by design |
 | `tax-export-sample` | Produce a tax export from synthetic test trades | Never real data |
@@ -44,6 +46,15 @@ Example cron line, running from the project folder:
 ```
 */10 * * * * cd /path/to/bearproof && task fetch-due >> logs/fetch.log 2>&1
 ```
+
+**Signing in:** the dashboard has one owner and no sign-up page. On the machine that runs it, run `task create-login`. You type a password (at least 12 characters, not echoed), and the task shows an authenticator setup key and eight recovery codes once, on the terminal. Add the key to an authenticator app, and keep the recovery codes away from the server. Then `task dashboard` starts the app on `127.0.0.1:8000`.
+
+- Signing in takes two steps: the password, then the 6-digit code from the app (or a recovery code, each of which works once). A code cannot be used twice.
+- After 5 wrong passwords or codes in a row, sign-in pauses for 15 minutes, and the right password does not help during the pause. If someone else's guesses lock you out, `task unlock-login` ends the pause. `task create-login --replace` resets everything: the old password, app key and recovery codes stop working and every session ends.
+- A sign-in lasts at most 24 hours and ends after 2 hours without activity. Signing out ends it at once.
+- Cookies are random values, held in the database only as hashes, and sent only over HTTPS (`__Host-` names, HttpOnly). The app refuses to listen beyond this machine if secure cookies are switched off. To try it on your own computer over plain http, set `secure_cookies = false` under `[web]` in your settings file.
+- Behind a reverse proxy, pass the original `Host` header on (for example `proxy_set_header Host $host;` in nginx). Form posts are accepted only when the browser's `Origin` matches that host.
+- The database holds the authenticator key, so protect the database file and its backups like the `.env` file. All limits are in the `[web]` section of the settings file.
 
 **Tasks that must never exist:** anything that places, modifies or cancels live orders; anything that prints secrets or the `.env` file; anything that publishes data, scores or signals anywhere.
 

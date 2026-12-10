@@ -22,6 +22,7 @@ Until version 1.0, only the latest release and the main branch receive fixes.
 
 - Keep keys in `.env` or a secrets manager, never in the repo, and rotate them every 90 days.
 - Give broker API keys trading and read rights only, never withdrawals, and restrict them to your server's IP address where the broker allows it.
-- Serve the dashboard over HTTPS only, behind its login with two-factor authentication.
+- Serve the dashboard over HTTPS only, behind its login with two-factor authentication. Keep `web.host` on `127.0.0.1` and let a reverse proxy face the internet.
+- Treat the database file and its backups as secret: they hold the authenticator key for the login.
 - Keep the MCP server off unless you use it, and never expose it to the network.
 - Apply updates promptly.
