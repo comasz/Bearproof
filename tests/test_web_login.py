@@ -1,0 +1,403 @@
+"""The sign-in pages and the signed-in shell, driven through the real app with a fixed clock."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from bearproof.auth import totp
+from bearproof.auth.service import Enrolment, LoginService
+from bearproof.db.auth import AuthStore
+from bearproof.db.connection import connect
+from bearproof.settings import Settings, load_settings
+from bearproof.web import pages
+from bearproof.web.app import create_app
+
+PASSWORD = "tulip anchor velvet 42"
+START = datetime(2026, 3, 3, 9, 0, 0, tzinfo=UTC)
+ORIGIN = {"Origin": "https://testserver"}
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = START
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs: float) -> None:
+        self.now += timedelta(**kwargs)
+
+
+class Site:
+    def __init__(self, tmp_path: Path, settings: Settings, set_up: bool = True) -> None:
+        self.settings = settings
+        self.clock = Clock()
+        self.url = f"sqlite:///{tmp_path / 'test.db'}"
+        self.app = create_app(settings, self.url, self.clock)
+        scheme = "https" if settings.web.secure_cookies else "http"
+        self.base = f"{scheme}://testserver"
+        self.client = TestClient(self.app, base_url=self.base, follow_redirects=False)
+        self.enrolment: Enrolment | None = None
+        if set_up:
+            conn = connect(self.url)
+            try:
+                service = LoginService(AuthStore(conn), settings.web, hash_cost=2**4)
+                self.enrolment = service.create_account(PASSWORD, START)
+            finally:
+                conn.close()
+
+    def code(self, offset: int = 0) -> str:
+        assert self.enrolment is not None
+        step = totp.step_at(self.clock.now.timestamp()) + offset
+        return totp.code_for_step(self.enrolment.totp_secret, step)
+
+    def post(self, path: str, data: dict[str, str], **headers: str):  # type: ignore[no-untyped-def]
+        sent = {"Origin": self.base, **headers}
+        return self.client.post(path, data=data, headers=sent)
+
+    def password_step(self, password: str = PASSWORD):  # type: ignore[no-untyped-def]
+        return self.post("/login", {"password": password})
+
+    def form_token(self, path: str) -> str:
+        page = self.client.get(path)
+        match = re.search(r'name="csrf" value="([^"]+)"', page.text)
+        assert match, page.text
+        return match.group(1)
+
+    def sign_in(self) -> None:
+        assert self.password_step().status_code == 303
+        token = self.form_token("/login/code")
+        response = self.post("/login/code", {"csrf": token, "code": self.code()})
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+
+
+def make_settings(**changes: object) -> Settings:
+    base = load_settings()
+    return replace(base, web=replace(base.web, **changes))
+
+
+@pytest.fixture
+def site(tmp_path: Path) -> Iterator[Site]:
+    s = Site(tmp_path, make_settings())
+    yield s
+    s.client.close()
+
+
+def cookie_headers(response) -> list[str]:  # type: ignore[no-untyped-def]
+    return response.headers.get_list("set-cookie")
+
+
+class TestBasics:
+    def test_health_check_says_only_ok(self, site: Site) -> None:
+        response = site.client.get("/healthz")
+        assert response.status_code == 200
+        assert response.text == "ok"
+
+    @pytest.mark.parametrize("path", ["/", "/login", "/healthz", "/missing"])
+    def test_security_headers_on_every_page(self, site: Site, path: str) -> None:
+        response = site.client.get(path)
+        headers = response.headers
+        assert "default-src 'none'" in headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in headers["content-security-policy"]
+        assert headers["x-content-type-options"] == "nosniff"
+        assert headers["x-frame-options"] == "DENY"
+        assert headers["referrer-policy"] == "no-referrer"
+        assert headers["cache-control"] == "no-store"
+        assert headers["strict-transport-security"].startswith("max-age=")
+
+    def test_stylesheet_is_cacheable_and_still_has_headers(self, site: Site) -> None:
+        response = site.client.get("/static/app.css")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/css")
+        assert "no-store" not in response.headers["cache-control"]
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+    def test_only_the_listed_files_are_served(self, site: Site) -> None:
+        assert site.client.get("/static/../auth/service.py").status_code == 404
+        assert site.client.get("/static/other.css").status_code == 404
+
+    def test_protected_page_sends_visitors_to_sign_in(self, site: Site) -> None:
+        response = site.client.get("/")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+
+    def test_wrong_method(self, site: Site) -> None:
+        assert site.client.get("/logout").status_code == 405
+
+
+class TestSignIn:
+    def test_full_flow(self, site: Site) -> None:
+        page = site.client.get("/login")
+        assert 'autocomplete="current-password"' in page.text
+        first = site.password_step()
+        assert first.status_code == 303
+        assert first.headers["location"] == "/login/code"
+        # Not signed in yet, only half way.
+        assert site.client.get("/").status_code == 303
+        code_page = site.client.get("/login/code")
+        assert 'autocomplete="one-time-code"' in code_page.text
+        token = site.form_token("/login/code")
+        done = site.post("/login/code", {"csrf": token, "code": site.code()})
+        assert done.status_code == 303
+        home = site.client.get("/")
+        assert home.status_code == 200
+        assert "You are signed in" in home.text
+        assert site.client.get("/login").headers["location"] == "/"
+
+    def test_cookie_flags(self, site: Site) -> None:
+        pending = cookie_headers(site.password_step())
+        assert len(pending) == 1
+        low = pending[0].lower()
+        assert low.startswith("__host-bp_pending=")
+        assert "httponly" in low and "secure" in low and "samesite=strict" in low
+        assert "path=/" in low and "domain" not in low
+        token = site.form_token("/login/code")
+        done = site.post("/login/code", {"csrf": token, "code": site.code()})
+        session = [c for c in cookie_headers(done) if c.lower().startswith("__host-bp_session=")]
+        assert len(session) == 1
+        low = session[0].lower()
+        assert "httponly" in low and "secure" in low and "samesite=lax" in low
+        assert "max-age=86400" in low and "path=/" in low and "domain" not in low
+        # The half-way cookie is cleared.
+        assert any(
+            c.lower().startswith("__host-bp_pending=") and "max-age=0" in c.lower()
+            for c in cookie_headers(done)
+        )
+
+    def test_session_token_differs_from_the_pending_one(self, site: Site) -> None:
+        site.password_step()
+        pending = site.client.cookies.get("__Host-bp_pending")
+        token = site.form_token("/login/code")
+        site.post("/login/code", {"csrf": token, "code": site.code()})
+        session = site.client.cookies.get("__Host-bp_session")
+        assert pending and session and pending != session
+
+    def test_wrong_password(self, site: Site) -> None:
+        response = site.password_step("not the password")
+        assert response.status_code == 401
+        assert "That password was not right" in response.text
+        assert "not the password" not in response.text
+        assert not cookie_headers(response)
+
+    def test_wrong_code_keeps_the_form(self, site: Site) -> None:
+        site.password_step()
+        token = site.form_token("/login/code")
+        response = site.post("/login/code", {"csrf": token, "code": "000000"})
+        assert response.status_code == 401
+        assert "That code was not right" in response.text
+        assert site.client.get("/").status_code == 303
+
+    def test_recovery_code_signs_in(self, site: Site) -> None:
+        assert site.enrolment is not None
+        site.password_step()
+        token = site.form_token("/login/code")
+        code = site.enrolment.recovery_codes[0]
+        response = site.post("/login/code", {"csrf": token, "code": code})
+        assert response.status_code == 303
+        assert site.client.get("/").status_code == 200
+
+    def test_three_wrong_codes_send_you_back_to_the_password(self, site: Site) -> None:
+        site.password_step()
+        token = site.form_token("/login/code")
+        for _ in range(2):
+            assert site.post("/login/code", {"csrf": token, "code": "000000"}).status_code == 401
+        last = site.post("/login/code", {"csrf": token, "code": "000000"})
+        assert last.status_code == 401
+        assert "Enter your password again" in last.text
+        assert site.client.get("/login/code").status_code == 303
+
+    def test_code_page_without_the_password_step(self, site: Site) -> None:
+        response = site.client.get("/login/code")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+
+    def test_code_post_without_the_password_step(self, site: Site) -> None:
+        response = site.post("/login/code", {"csrf": "x", "code": site.code()})
+        assert response.status_code == 401
+        assert "Enter your password again" in response.text
+
+    def test_code_post_needs_the_form_token(self, site: Site) -> None:
+        site.password_step()
+        response = site.post("/login/code", {"csrf": "wrong", "code": site.code()})
+        assert response.status_code == 400
+        assert site.client.get("/").status_code == 303
+
+    def test_pending_step_runs_out(self, site: Site) -> None:
+        site.password_step()
+        token = site.form_token("/login/code")
+        site.clock.advance(minutes=site.settings.web.pending_login_minutes, seconds=1)
+        response = site.post("/login/code", {"csrf": token, "code": site.code()})
+        assert response.status_code == 401
+        assert "Enter your password again" in response.text
+
+    def test_lockout_after_repeated_wrong_passwords(self, site: Site) -> None:
+        for _ in range(site.settings.web.max_failed_attempts - 1):
+            assert site.password_step("bad password 1").status_code == 401
+        locked = site.password_step("bad password 1")
+        assert locked.status_code == 429
+        assert "paused until 09:15 (Europe/Warsaw)" not in locked.text  # 09:15 UTC is 10:15 local
+        assert "paused until 10:15 (Europe/Warsaw)" in locked.text
+        # Even the right password waits.
+        assert site.password_step().status_code == 429
+        site.clock.advance(minutes=site.settings.web.lockout_minutes, seconds=1)
+        assert site.password_step().status_code == 303
+
+    def test_nothing_set_up(self, tmp_path: Path) -> None:
+        s = Site(tmp_path, make_settings(), set_up=False)
+        response = s.password_step()
+        assert "No login has been created yet" in response.text
+        assert "task create-login" in response.text
+        s.client.close()
+
+
+class TestSessions:
+    def test_idle_session_ends(self, site: Site) -> None:
+        site.sign_in()
+        site.clock.advance(minutes=site.settings.web.idle_minutes + 1)
+        assert site.client.get("/").status_code == 303
+
+    def test_activity_keeps_the_session_alive(self, site: Site) -> None:
+        site.sign_in()
+        for _ in range(4):
+            site.clock.advance(minutes=site.settings.web.idle_minutes - 5)
+            assert site.client.get("/").status_code == 200
+
+    def test_sign_out(self, site: Site) -> None:
+        site.sign_in()
+        token = site.form_token("/")
+        response = site.post("/logout", {"csrf": token})
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        assert any("max-age=0" in c.lower() for c in cookie_headers(response))
+        assert site.client.get("/").status_code == 303
+
+    def test_sign_out_with_a_wrong_form_token_does_nothing(self, site: Site) -> None:
+        site.sign_in()
+        assert site.post("/logout", {"csrf": "wrong"}).status_code == 400
+        assert site.post("/logout", {}).status_code == 400
+        assert site.client.get("/").status_code == 200
+
+    def another_browser(self, site: Site, value: str) -> TestClient:
+        other = TestClient(site.app, base_url=site.base, follow_redirects=False)
+        other.cookies.set("__Host-bp_session", value)
+        return other
+
+    def test_old_session_cookie_stops_working_after_sign_out(self, site: Site) -> None:
+        site.sign_in()
+        stolen = site.client.cookies.get("__Host-bp_session") or ""
+        with self.another_browser(site, stolen) as other:
+            assert other.get("/").status_code == 200
+        site.post("/logout", {"csrf": site.form_token("/")})
+        with self.another_browser(site, stolen) as other:
+            assert other.get("/").status_code == 303
+
+    def test_forged_cookie_is_not_a_session(self, site: Site) -> None:
+        with self.another_browser(site, "a" * 43) as other:
+            assert other.get("/").status_code == 303
+
+    def test_pending_cookie_does_not_open_the_app(self, site: Site) -> None:
+        site.password_step()
+        pending = site.client.cookies.get("__Host-bp_pending") or ""
+        with self.another_browser(site, pending) as other:
+            assert other.get("/").status_code == 303
+
+
+class TestFormChecks:
+    def test_other_site_origin_is_refused_and_not_counted(self, site: Site) -> None:
+        response = site.client.post(
+            "/login",
+            data={"password": "bad password 1"},
+            headers={"Origin": "https://evil.example"},
+        )
+        assert response.status_code == 400
+        conn = connect(site.url)
+        try:
+            assert AuthStore(conn).throttle() == (0, None)
+        finally:
+            conn.close()
+
+    def test_null_origin_is_refused(self, site: Site) -> None:
+        response = site.client.post(
+            "/login", data={"password": PASSWORD}, headers={"Origin": "null"}
+        )
+        assert response.status_code == 400
+
+    def test_cross_site_fetch_metadata_is_refused(self, site: Site) -> None:
+        response = site.client.post(
+            "/login", data={"password": PASSWORD}, headers={"Sec-Fetch-Site": "cross-site"}
+        )
+        assert response.status_code == 400
+
+    def test_same_origin_fetch_metadata_without_origin_is_fine(self, site: Site) -> None:
+        response = site.client.post(
+            "/login", data={"password": PASSWORD}, headers={"Sec-Fetch-Site": "same-origin"}
+        )
+        assert response.status_code == 303
+
+    def test_only_form_posts_are_read(self, site: Site) -> None:
+        response = site.client.post("/login", json={"password": PASSWORD}, headers=ORIGIN)
+        assert response.status_code == 400
+
+    def test_oversized_form_is_refused(self, site: Site) -> None:
+        response = site.post("/login", {"password": "x" * 20000})
+        assert response.status_code == 400
+
+    def test_oversized_form_without_a_length_is_refused(self, site: Site) -> None:
+        def body():  # type: ignore[no-untyped-def]
+            yield b"password=" + b"x" * 20000
+
+        response = site.client.post(
+            "/login",
+            content=body(),
+            headers={**ORIGIN, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("raw", [b"%ff%fe=1", b"justtext"])
+    def test_unreadable_forms_are_refused(self, site: Site, raw: bytes) -> None:
+        response = site.client.post(
+            "/login",
+            content=raw,
+            headers={**ORIGIN, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert response.status_code == 400
+
+    def test_empty_password_is_just_wrong(self, site: Site) -> None:
+        assert site.post("/login", {"other": "x"}).status_code == 401
+        assert site.password_step("").status_code == 401
+
+
+class TestLocalMode:
+    def test_http_mode_has_plain_cookie_names_and_no_hsts(self, tmp_path: Path) -> None:
+        s = Site(tmp_path, make_settings(secure_cookies=False))
+        page = s.client.get("/login")
+        assert "strict-transport-security" not in page.headers
+        response = s.password_step()
+        cookie = cookie_headers(response)[0]
+        assert cookie.lower().startswith("bp_pending=")
+        assert "secure" not in cookie.lower()
+        assert "httponly" in cookie.lower()
+        s.client.close()
+
+
+class TestPages:
+    def test_dynamic_values_are_escaped(self) -> None:
+        html = pages.code_page('"><script>alert(1)</script>', notice="<b>hi</b>")
+        assert "<script>" not in html
+        assert "<b>" not in html
+        overview = pages.overview_page("'><img src=x>")
+        assert "<img" not in overview
+
+    def test_pages_load_no_outside_resources(self, site: Site) -> None:
+        for path in ("/login", "/static/app.css"):
+            body = site.client.get(path).text
+            assert "http://" not in body and "https://" not in body
+            assert "<script" not in body
