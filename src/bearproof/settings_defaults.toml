@@ -76,3 +76,26 @@ retry_after_minutes = 60
 # ... but make at most this many attempts for one scheduled time. The next scheduled
 # time starts fresh.
 max_attempts = 3
+
+[web]
+# Address and port the dashboard listens on. Keep it on this machine and put an HTTPS
+# reverse proxy in front of it; never expose the plain port to the internet.
+host = "127.0.0.1"
+port = 8000
+# Send the login cookie only over HTTPS. Turn this off only to try the dashboard on
+# http://localhost on your own computer.
+secure_cookies = true
+# Shortest password accepted when the login is created.
+min_password_length = 12
+# A signed-in session ends after this many hours, whatever you do ...
+session_hours = 24
+# ... or after this many minutes without any activity, whichever comes first.
+idle_minutes = 120
+# After the password is right, the one-time code must be entered within this many minutes.
+pending_login_minutes = 5
+# Wrong one-time codes allowed in one sign-in attempt before the password is asked again.
+second_factor_tries = 3
+# After this many wrong passwords or codes in a row, sign-in is paused ...
+max_failed_attempts = 5
+# ... for this many minutes. A correct sign-in resets the count.
+lockout_minutes = 15

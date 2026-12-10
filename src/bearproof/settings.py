@@ -80,6 +80,20 @@ class ScheduleSettings:
 
 
 @dataclass(frozen=True)
+class WebSettings:
+    host: str
+    port: int
+    secure_cookies: bool
+    min_password_length: int
+    session_hours: int
+    idle_minutes: int
+    pending_login_minutes: int
+    second_factor_tries: int
+    max_failed_attempts: int
+    lockout_minutes: int
+
+
+@dataclass(frozen=True)
 class Settings:
     general: GeneralSettings
     congress: CongressSettings
@@ -88,6 +102,7 @@ class Settings:
     connectors: ConnectorSettings
     fx: FxSettings
     schedule: ScheduleSettings
+    web: WebSettings
 
 
 @dataclass(frozen=True)
@@ -189,6 +204,30 @@ def _validate(settings: Settings) -> None:
         raise SettingsError("Setting 'schedule.retry_after_minutes' must be between 1 and 1440.")
     if not 1 <= sc.max_attempts <= 10:
         raise SettingsError("Setting 'schedule.max_attempts' must be between 1 and 10.")
+    _validate_web(settings.web)
+
+
+def _validate_web(w: WebSettings) -> None:
+    if not w.host.strip():
+        raise SettingsError("Setting 'web.host' cannot be empty.")
+    if not 1 <= w.port <= 65535:
+        raise SettingsError("Setting 'web.port' must be between 1 and 65535.")
+    if not 8 <= w.min_password_length <= 128:
+        raise SettingsError("Setting 'web.min_password_length' must be between 8 and 128.")
+    if not 1 <= w.session_hours <= 24 * 30:
+        raise SettingsError("Setting 'web.session_hours' must be between 1 and 720.")
+    if not 5 <= w.idle_minutes <= w.session_hours * 60:
+        raise SettingsError(
+            "Setting 'web.idle_minutes' must be at least 5 and no longer than the session itself."
+        )
+    if not 1 <= w.pending_login_minutes <= 30:
+        raise SettingsError("Setting 'web.pending_login_minutes' must be between 1 and 30.")
+    if not 1 <= w.second_factor_tries <= 10:
+        raise SettingsError("Setting 'web.second_factor_tries' must be between 1 and 10.")
+    if not 3 <= w.max_failed_attempts <= 20:
+        raise SettingsError("Setting 'web.max_failed_attempts' must be between 3 and 20.")
+    if not 1 <= w.lockout_minutes <= 1440:
+        raise SettingsError("Setting 'web.lockout_minutes' must be between 1 and 1440.")
 
 
 def _check_clock(section: str, name: str, value: str) -> None:
@@ -226,6 +265,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         connectors=_build(ConnectorSettings, data["connectors"], "connectors"),
         fx=_build(FxSettings, data["fx"], "fx"),
         schedule=_build(ScheduleSettings, data["schedule"], "schedule"),
+        web=_build(WebSettings, data["web"], "web"),
     )
     _validate(settings)
     return settings
