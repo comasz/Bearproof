@@ -9,7 +9,10 @@ description = "Self-hosted market risk dashboard and approval-first trading assi
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
-dependencies = []
+dependencies = [
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+]
 
 [project.optional-dependencies]
 dev = [
@@ -17,6 +20,7 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
     "pip-licenses>=5",
+    "httpx2>=2.0",
 ]
 
 [tool.hatch.build.targets.wheel]

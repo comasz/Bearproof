@@ -1,0 +1,89 @@
+"""HTML for the login pages and the app shell. Every dynamic value is escaped."""
+
+from __future__ import annotations
+
+from html import escape
+
+TITLE = "Bearproof"
+
+
+def _page(title: str, body: str) -> str:
+    return (
+        "<!doctype html>\n"
+        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<meta name="robots" content="noindex, nofollow">\n'
+        f"<title>{escape(title)} - {TITLE}</title>\n"
+        '<link rel="stylesheet" href="/static/app.css">\n'
+        f"</head>\n<body>\n{body}\n</body>\n</html>\n"
+    )
+
+
+def _notice(text: str | None, info: bool = False) -> str:
+    if not text:
+        return ""
+    kind = "notice info" if info else "notice"
+    return f'<p class="{kind}" role="alert">{escape(text)}</p>'
+
+
+def password_page(notice: str | None = None, info: str | None = None) -> str:
+    body = (
+        "<main>\n<h1>Sign in to Bearproof</h1>\n"
+        '<div class="card">\n'
+        f"{_notice(notice)}{_notice(info, info=True)}"
+        '<form method="post" action="/login">\n'
+        '<label for="password">Password</label>\n'
+        '<input id="password" name="password" type="password" '
+        'autocomplete="current-password" required autofocus>\n'
+        '<button type="submit">Continue</button>\n'
+        "</form>\n</div>\n"
+        '<p class="muted">Next you will be asked for the code from your authenticator app.</p>\n'
+        "</main>"
+    )
+    return _page("Sign in", body)
+
+
+def code_page(csrf_token: str, notice: str | None = None) -> str:
+    body = (
+        "<main>\n<h1>Enter your code</h1>\n"
+        '<div class="card">\n'
+        f"{_notice(notice)}"
+        '<form method="post" action="/login/code">\n'
+        f'<input type="hidden" name="csrf" value="{escape(csrf_token, quote=True)}">\n'
+        '<label for="code">6-digit code from your authenticator app</label>\n'
+        '<input id="code" name="code" type="text" inputmode="numeric" '
+        'autocomplete="one-time-code" autocapitalize="off" spellcheck="false" '
+        'maxlength="32" required autofocus>\n'
+        '<button type="submit">Sign in</button>\n'
+        "</form>\n</div>\n"
+        '<p class="muted">Lost your phone? Type one of your recovery codes instead. '
+        "Each works once.</p>\n"
+        '<p><a href="/login">Start again</a></p>\n'
+        "</main>"
+    )
+    return _page("Enter your code", body)
+
+
+def overview_page(csrf_token: str, notice: str | None = None) -> str:
+    body = (
+        '<header class="bar"><strong>Bearproof</strong>\n'
+        '<form method="post" action="/logout">\n'
+        f'<input type="hidden" name="csrf" value="{escape(csrf_token, quote=True)}">\n'
+        '<button type="submit" class="link">Sign out</button>\n'
+        "</form></header>\n"
+        '<main class="wide">\n<h1>Overview</h1>\n'
+        f"{_notice(notice, info=True)}"
+        '<div class="card">\n'
+        "<p>You are signed in.</p>\n"
+        '<p class="muted">The dashboard is still being built. Your holdings, values and risk '
+        "score will appear here.</p>\n"
+        "</div>\n</main>"
+    )
+    return _page("Overview", body)
+
+
+def message_page(title: str, text: str) -> str:
+    body = (
+        f'<main>\n<h1>{escape(title)}</h1>\n<div class="card"><p>{escape(text)}</p></div>\n</main>'
+    )
+    return _page(title, body)
