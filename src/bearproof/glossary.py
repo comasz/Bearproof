@@ -21,13 +21,33 @@ _TERMS: dict[str, str] = {
         "Compares how many bets on falling prices (puts) with bets on rising prices (calls) "
         "are being made. A high ratio means investors are nervous."
     ),
+    "breadth": (
+        "How many stocks are rising together. When only a few big names rise "
+        "while most fall, the market is narrow and easier to knock over."
+    ),
+    "limit price": (
+        "The lowest price you will accept when a stop order is triggered. "
+        "If the market falls past it, the order may not be filled at all."
+    ),
     "spread": (
         "The gap between two prices or rates. For shares it is the gap between "
         "the buying price and the selling price; for bonds it is the extra yield over a safer bond."
     ),
+    "stop": (
+        "A standing instruction to your broker to sell if the price falls to a chosen level, "
+        "so a loss stays limited."
+    ),
     "t-bill": (
         "A short-term loan to the government that is repaid within a year. "
         "It is among the safest places to hold cash."
+    ),
+    "trigger": ("The price at which a stop order wakes up and is sent to the market."),
+    "vix": (
+        "A number that shows how much price swing US investors are bracing for over the next "
+        "month. It rises when they are afraid."
+    ),
+    "volatility": (
+        "How much and how fast prices move. High volatility means bigger swings up and down."
     ),
     "yield": (
         "The income an investment pays each year as a percentage of its price. "
@@ -41,6 +61,10 @@ _ALIASES: dict[str, str] = {
     "put call ratio": "put/call ratio",
     "tbill": "t-bill",
     "treasury bill": "t-bill",
+    "stop order": "stop",
+    "stop trigger": "trigger",
+    "limit": "limit price",
+    "market breadth": "breadth",
 }
 
 
@@ -70,3 +94,8 @@ def define(term: str) -> str:
 def terms() -> list[str]:
     """All glossary terms, sorted."""
     return sorted(_TERMS)
+
+
+def aliases() -> dict[str, str]:
+    """Alternative spellings mapped to their glossary key."""
+    return dict(_ALIASES)
