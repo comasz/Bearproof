@@ -56,6 +56,8 @@ Example cron line, running from the project folder:
 - Behind a reverse proxy, pass the original `Host` header on (for example `proxy_set_header Host $host;` in nginx). Form posts are accepted only when the browser's `Origin` matches that host.
 - The database holds the authenticator key, so protect the database file and its backups like the `.env` file. All limits are in the `[web]` section of the settings file.
 
+**The overview page:** after signing in, the overview shows the layout from the dashboard spec: the risk banner, what to do today, the holdings table (largest first, at most seven rows), the next three key dates, six signal tiles, the latest briefing and collapsed Details panels. Until the collectors and the risk engine feed it, every figure on the page is made-up sample data (tickers such as ABC and DEF), and a notice at the top says so. Each number carries an "as of" label that gains the word "(stale)" when it is older than its refresh interval. Jargon terms have a dotted underline; hover, tap or focus one to read its definition from the shared glossary. This works without scripts, so the strict content policy stays unchanged. The base currency and the Congress switch come from your settings; with Congress switched on, the personal-use notice appears under the signal tiles.
+
 **Tasks that must never exist:** anything that places, modifies or cancels live orders; anything that prints secrets or the `.env` file; anything that publishes data, scores or signals anywhere.
 
 ## Read-only MCP server for the dashboard (later phase)

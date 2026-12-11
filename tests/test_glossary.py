@@ -26,3 +26,16 @@ def test_spec_terms_are_defined_briefly() -> None:
 
 def test_terms_sorted() -> None:
     assert glossary.terms() == sorted(glossary.terms())
+
+
+def test_every_alias_points_at_a_real_term() -> None:
+    for alias, key in glossary.aliases().items():
+        assert key in glossary.terms(), alias
+        assert glossary.canonical_term(alias) == key
+
+
+def test_dashboard_terms_are_defined() -> None:
+    for term in ["stop", "trigger", "limit price", "volatility", "breadth", "VIX", "stop order"]:
+        text = glossary.define(term)
+        assert 20 < len(text) < 300
+        assert text.endswith(".")

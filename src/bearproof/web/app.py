@@ -31,6 +31,7 @@ from bearproof.db.migrations import migrate
 from bearproof.messages import Message
 from bearproof.settings import Settings
 from bearproof.web import pages
+from bearproof.web.sample import sample_overview
 
 Clock = Callable[[], datetime]
 T = TypeVar("T")
@@ -278,7 +279,10 @@ class WebApp:
         signed_in = await self._signed_in(request)
         if signed_in is None:
             return RedirectResponse("/login", status_code=303)
-        return self._page(pages.overview_page(signed_in[1]))
+        now = self.clock()
+        settings = self.settings
+        data = sample_overview(now, settings.general.base_currency, settings.congress.enabled)
+        return self._page(pages.overview_page(signed_in[1], data, now, settings.general.timezone))
 
     async def logout(self, request: Request) -> Response:
         form = await self._post_form(request)

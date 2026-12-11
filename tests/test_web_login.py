@@ -18,6 +18,7 @@ from bearproof.db.connection import connect
 from bearproof.settings import Settings, load_settings
 from bearproof.web import pages
 from bearproof.web.app import create_app
+from bearproof.web.sample import sample_overview
 
 PASSWORD = "tulip anchor velvet 42"
 START = datetime(2026, 3, 3, 9, 0, 0, tzinfo=UTC)
@@ -149,8 +150,34 @@ class TestSignIn:
         assert done.status_code == 303
         home = site.client.get("/")
         assert home.status_code == 200
-        assert "You are signed in" in home.text
+        assert "Market risk" in home.text
         assert site.client.get("/login").headers["location"] == "/"
+
+    def test_signed_in_overview_shows_labelled_sample_figures(self, site: Site) -> None:
+        site.sign_in()
+        home = site.client.get("/")
+        assert home.status_code == 200
+        assert "Sample data." in home.text
+        assert "Risk band is Elevated" in home.text
+        assert "<script" not in home.text
+        assert "style=" not in home.text
+        assert home.headers["cache-control"] == "no-store"
+        assert "script-src" not in home.headers["content-security-policy"]
+        assert "default-src 'none'" in home.headers["content-security-policy"]
+
+    def test_overview_uses_the_base_currency_and_the_congress_setting(self, tmp_path: Path) -> None:
+        settings = load_settings(None)
+        settings = replace(
+            settings,
+            general=replace(settings.general, base_currency="EUR"),
+            congress=replace(settings.congress, enabled=True),
+        )
+        s = Site(tmp_path, settings)
+        s.sign_in()
+        home = s.client.get("/").text
+        assert "Value (EUR)" in home
+        assert "personal, non-commercial use only" in home
+        s.client.close()
 
     def test_cookie_flags(self, site: Site) -> None:
         pending = cookie_headers(site.password_step())
@@ -393,8 +420,10 @@ class TestPages:
         html = pages.code_page('"><script>alert(1)</script>', notice="<b>hi</b>")
         assert "<script>" not in html
         assert "<b>" not in html
-        overview = pages.overview_page("'><img src=x>")
+        data = sample_overview(START)
+        overview = pages.overview_page("'><img src=x>", data, START, "Europe/Warsaw", "<i>x</i>")
         assert "<img" not in overview
+        assert "<i>" not in overview
 
     def test_pages_load_no_outside_resources(self, site: Site) -> None:
         for path in ("/login", "/static/app.css"):
