@@ -1,0 +1,233 @@
+"""The drawn main view: what is shown, what is flagged, and that nothing is injected."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from bearproof.web import overview, overview_view, sample
+from bearproof.web.overview import BriefingView, Source
+
+NOW = datetime(2026, 3, 3, 14, 0, tzinfo=UTC)
+ZONE = "Europe/Warsaw"
+
+
+def render(data: overview.OverviewData | None = None) -> str:
+    return overview_view.render_overview(data or sample.sample_overview(NOW), NOW, ZONE)
+
+
+def text_of(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+
+
+def test_sections_come_in_the_order_of_the_spec() -> None:
+    html = render()
+    order = ["h-risk", "h-todo", "h-holdings", "h-dates", "h-signals", "h-brief", "h-details"]
+    positions = [html.index(f'id="{name}"') for name in order]
+    assert positions == sorted(positions)
+
+
+def test_sample_data_is_labelled_and_live_data_is_not() -> None:
+    assert "Sample data." in render()
+    live = replace(sample.sample_overview(NOW), is_sample=False)
+    assert "Sample data." not in render(live)
+
+
+def test_banner_shows_score_band_and_change_in_words() -> None:
+    text = text_of(render())
+    assert "62 Elevated" in text
+    assert "up 2 since yesterday" in text
+    assert "34 of 39 indicators available" in text
+    data = sample.sample_overview(NOW)
+    down = replace(data, banner=replace(data.banner, change=-3))
+    flat = replace(data, banner=replace(data.banner, change=0))
+    assert "down 3 since yesterday" in text_of(render(down))
+    assert "no change since yesterday" in text_of(render(flat))
+
+
+def test_every_number_group_carries_an_as_of_label() -> None:
+    html = render()
+    assert html.count('class="asof') >= 1 + 4 + 5 + 1  # banner, holdings, tiles, briefing
+    assert "as of 14:48" in html  # twelve minutes before "now" (14:00 UTC = 15:00 Warsaw)
+
+
+def test_stale_price_is_marked_with_a_word_not_only_style() -> None:
+    html = render()
+    stale = re.findall(r'<span class="asof stale">([^<]+)</span>', html)
+    assert len(stale) == 1
+    assert stale[0].endswith("(stale)")
+
+
+def test_holdings_table_has_the_columns_of_the_spec() -> None:
+    html = render()
+    head = text_of(html[html.index("<thead>") : html.index("</thead>")])
+    for column in [
+        "Holding",
+        "Value (PLN)",
+        "Share",
+        "Today",
+        "Risk",
+        "Suggested",
+        "Distance",
+        "Stop set?",
+    ]:
+        assert column in head
+    # Largest holding first.
+    assert html.index("<strong>ABC</strong>") < html.index("<strong>DEF</strong>")
+
+
+def test_known_stop_example_is_drawn_as_trigger_and_limit() -> None:
+    text = text_of(render())
+    assert "Trigger 39.30, Limit 37.34" in text
+    assert "3.1% below price" in text
+
+
+def test_stop_market_order_and_missing_suggestion() -> None:
+    data = sample.sample_overview(NOW)
+    rows = (
+        replace(data.holdings[0], stop_limit=None),
+        replace(data.holdings[1], stop_trigger=None, stop_limit=None),
+    )
+    text = text_of(render(replace(data, holdings=rows)))
+    assert "Trigger 112.90, no limit" in text
+    assert "No suggestion yet" in text
+
+
+def test_changes_use_a_real_minus_and_a_plus() -> None:
+    text = text_of(render())
+    assert "−1.8%" in text
+    assert "+0.6%" in text
+
+
+def test_risk_label_is_a_word_next_to_the_reason() -> None:
+    html = render()
+    assert re.search(r'<span class="badge risk-high">High</span> Moves about twice', html)
+    assert "Thin trading: check the price in your broker before acting" in html
+    assert "Price entered by hand" in html
+
+
+def test_a_risk_reason_is_plain_text_so_ordinary_words_are_not_taken_for_terms() -> None:
+    html = render()
+    assert "Spread across hundreds of companies" in html
+
+
+def test_jargon_in_the_page_has_a_definition() -> None:
+    html = render()
+    for term in ["volatility", "breadth", "stop"]:
+        assert re.search(rf'class="term" tabindex="0">[^<]*{term}', html, re.I), term
+
+
+def test_never_more_than_seven_holdings_and_the_rest_are_counted() -> None:
+    data = sample.sample_overview(NOW)
+    many = tuple(
+        replace(data.holdings[0], ticker=f"T{i:02d}", value=Decimal(1000 + i)) for i in range(10)
+    )
+    html = render(replace(data, holdings=many))
+    assert html.count("<tbody><tr>") == 1
+    assert html.count('<th scope="row">') == overview.MAX_LIST_ITEMS
+    assert "3 more holdings are not shown here." in html
+    assert "<strong>T09</strong>" in html and "<strong>T02</strong>" not in html
+
+
+def test_empty_states_are_plain_sentences() -> None:
+    data = sample.sample_overview(NOW)
+    empty = replace(data, holdings=(), actions=(), key_dates=(), briefing=None)
+    text = text_of(render(empty))
+    assert "No holdings yet." in text
+    assert "Nothing needs doing today." in text
+    assert "No briefing yet." in text
+    assert "Next key dates" not in text
+
+
+def test_only_three_key_dates_and_three_actions_in_date_order() -> None:
+    data = sample.sample_overview(NOW)
+    extra = tuple(
+        overview.KeyDate((NOW + timedelta(days=d)).date(), f"Item {d}", "Why.")
+        for d in (9, 2, 5, 1)
+    )
+    html = render(replace(data, key_dates=extra, actions=("a", "b", "c", "d")))
+    assert html.count("<li><strong>") == 3
+    assert html.index("Item 1") < html.index("Item 2") < html.index("Item 5")
+    assert "Item 9" not in html
+    assert "<li>d</li>" not in html
+
+
+def test_each_signal_tile_shows_a_word() -> None:
+    html = render()
+    tiles = re.findall(
+        r'<li class="tile level-([a-z-]+)">.*?<p class="word">.*?</span>([^<]+)</p>', html
+    )
+    assert len(tiles) == 6
+    for level, word in tiles:
+        assert level == word.lower().replace(" ", "-")
+
+
+def test_congress_is_off_without_a_notice_and_on_with_one() -> None:
+    off = text_of(render())
+    assert "Switched off" in off
+    assert overview_view.CONGRESS_NOTICE not in off
+    on = text_of(render(sample.sample_overview(NOW, congress_enabled=True)))
+    assert overview_view.CONGRESS_NOTICE in on
+    assert "Congress trades" in on and "Congress trades" not in off
+
+
+def test_details_panels_start_collapsed() -> None:
+    html = render()
+    assert html.count("<details>") == 3
+    assert "<details open" not in html
+
+
+def test_briefing_links_every_source_and_refuses_unsafe_addresses() -> None:
+    data = sample.sample_overview(NOW)
+    assert data.briefing is not None
+    sources = (
+        Source("Good", "https://example.com/a?x=1&y=2"),
+        Source("Script", "javascript:alert(1)"),
+        Source("Quote", 'https://example.com/"onmouseover="x'),
+    )
+    html = render(replace(data, briefing=replace(data.briefing, sources=sources)))
+    assert 'href="https://example.com/a?x=1&amp;y=2"' in html
+    assert "javascript:" not in html.replace("<li>Script</li>", "")
+    assert "<li>Script</li>" in html
+    assert 'onmouseover="x' not in html
+    assert "&quot;onmouseover=&quot;x" in html
+
+
+def test_briefing_shows_when_it_was_written() -> None:
+    data = sample.sample_overview(NOW)
+    assert data.briefing is not None
+    old = BriefingView(NOW - timedelta(days=2), timedelta(hours=12), ("Old.",), ())
+    assert "(stale)" in text_of(render(replace(data, briefing=old)))
+    assert "(stale)" not in text_of(render()).split("Latest briefing")[1]
+
+
+def test_text_from_data_is_escaped() -> None:
+    data = sample.sample_overview(NOW)
+    evil = "<img src=x onerror=alert(1)>"
+    row = replace(data.holdings[0], name=evil, risk_reason=evil, ticker=evil, exchange=evil)
+    banner = replace(data.banner, reason=evil)
+    tile = replace(data.tiles[0], name=evil, line=evil)
+    html = render(
+        replace(
+            data,
+            holdings=(row,),
+            banner=banner,
+            tiles=(tile,),
+            actions=(evil,),
+            base_currency=evil,
+            key_dates=(overview.KeyDate(NOW.date(), evil, evil),),
+        )
+    )
+    assert "<img" not in html
+
+
+def test_disclaimer_is_on_the_page() -> None:
+    assert "not financial, investment or tax advice" in render()
+
+
+def test_no_script_or_outside_resources_in_the_page() -> None:
+    html = render()
+    assert "<script" not in html and "<link" not in html and "<img" not in html
+    assert "style=" not in html  # the content policy allows no inline styles

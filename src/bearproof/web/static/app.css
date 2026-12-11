@@ -102,3 +102,126 @@ header.bar {
 
 header.bar strong { font-size: 1.05rem; }
 header.bar form { margin: 0; }
+
+/* --- main view --- */
+
+:root {
+  --calm: #1e7a43;
+  --watch: #9a6700;
+  --danger-level: #a3261d;
+  --off: #5a6677;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --calm: #6fd39a;
+    --watch: #f0c05a;
+    --danger-level: #ff8a80;
+    --off: #9aa6b6;
+  }
+}
+
+section { margin: 0 0 1.5rem; }
+h2 { font-size: 1.1rem; margin: 0 0 0.6rem; }
+h3 { font-size: 0.95rem; margin: 0 0 0.25rem; }
+ul { margin: 0 0 1rem; padding-left: 1.2rem; }
+ul.plain { list-style: none; padding: 0; }
+ul.plain > li { margin-bottom: 0.6rem; }
+.fine { font-size: 0.85rem; text-align: center; }
+.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+
+.risk {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left-width: 0.5rem;
+  border-radius: 0.5rem;
+  padding: 1rem 1.25rem;
+}
+.risk .score { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.9rem; }
+.risk .score .num { font-size: 3rem; font-weight: 700; line-height: 1; text-align: left; }
+.risk .band { font-size: 1.4rem; font-weight: 700; }
+.risk.level-calm { border-left-color: var(--calm); }
+.risk.level-watch { border-left-color: var(--watch); }
+.risk.level-elevated { border-left-color: var(--watch); }
+.risk.level-high { border-left-color: var(--danger-level); }
+.risk.level-extreme { border-left-color: var(--danger-level); }
+
+.asof { font-size: 0.85rem; color: var(--muted); }
+.asof.stale { font-style: italic; opacity: 0.75; }
+
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; min-width: 46rem; }
+th, td { padding: 0.6rem 0.7rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+thead th { font-size: 0.85rem; color: var(--muted); white-space: nowrap; }
+tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
+tbody th { font-weight: 400; min-width: 12rem; }
+td.num { text-align: right; }
+
+.badge {
+  display: inline-block;
+  padding: 0 0.5rem;
+  margin-right: 0.25rem;
+  border: 1px solid currentColor;
+  border-radius: 0.8rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.risk-lower { color: var(--calm); }
+.risk-medium { color: var(--watch); }
+.risk-high { color: var(--danger-level); }
+.tag {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--muted);
+  border-left: 0.2rem solid var(--watch);
+  padding-left: 0.4rem;
+  margin-top: 0.25rem;
+}
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.75rem; }
+.tile {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-top-width: 0.3rem;
+  border-radius: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  margin: 0;
+}
+.tile p { margin: 0 0 0.35rem; }
+.tile .word { font-weight: 700; }
+.tile .dot { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: currentColor; margin-right: 0.4rem; }
+.tile.level-calm { border-top-color: var(--calm); }
+.tile.level-calm .word { color: var(--calm); }
+.tile.level-watch { border-top-color: var(--watch); }
+.tile.level-watch .word { color: var(--watch); }
+.tile.level-danger { border-top-color: var(--danger-level); }
+.tile.level-danger .word { color: var(--danger-level); }
+.tile.level-off, .tile.level-no-data { border-top-color: var(--off); }
+.tile.level-off .word, .tile.level-no-data .word { color: var(--off); }
+.tile.level-off .dot, .tile.level-no-data .dot { background: none; border: 2px solid currentColor; }
+
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0 1rem; margin-bottom: 0.6rem; }
+summary { cursor: pointer; padding: 0.8rem 0; min-height: 2.75rem; font-weight: 600; }
+
+/* Glossary terms: a dotted underline, and the definition appears on hover, tap or focus. */
+.term { border-bottom: 1px dotted currentColor; cursor: help; }
+.term .def { display: none; }
+.term:hover .def, .term:focus .def, .term:focus-within .def {
+  display: block;
+  position: fixed;
+  left: 1rem;
+  right: 1rem;
+  bottom: 1rem;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 0.8rem 1rem;
+  background: var(--text);
+  color: var(--bg);
+  border-radius: 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 400;
+  font-style: normal;
+  text-align: left;
+  white-space: normal;
+  z-index: 10;
+}

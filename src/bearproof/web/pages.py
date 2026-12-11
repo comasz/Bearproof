@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
+
+from bearproof.web.overview import OverviewData
+from bearproof.web.overview_view import render_overview
 
 TITLE = "Bearproof"
 
@@ -64,7 +68,13 @@ def code_page(csrf_token: str, notice: str | None = None) -> str:
     return _page("Enter your code", body)
 
 
-def overview_page(csrf_token: str, notice: str | None = None) -> str:
+def overview_page(
+    csrf_token: str,
+    data: OverviewData,
+    now: datetime,
+    timezone: str,
+    notice: str | None = None,
+) -> str:
     body = (
         '<header class="bar"><strong>Bearproof</strong>\n'
         '<form method="post" action="/logout">\n'
@@ -73,11 +83,7 @@ def overview_page(csrf_token: str, notice: str | None = None) -> str:
         "</form></header>\n"
         '<main class="wide">\n<h1>Overview</h1>\n'
         f"{_notice(notice, info=True)}"
-        '<div class="card">\n'
-        "<p>You are signed in.</p>\n"
-        '<p class="muted">The dashboard is still being built. Your holdings, values and risk '
-        "score will appear here.</p>\n"
-        "</div>\n</main>"
+        f"{render_overview(data, now, timezone)}\n</main>"
     )
     return _page("Overview", body)
 
