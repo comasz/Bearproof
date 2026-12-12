@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from bearproof.risk.scoring import Threshold
 from bearproof.settings import SettingsError, load_secrets, load_settings
 
 
@@ -117,3 +118,60 @@ def test_fx_defaults() -> None:
     assert s.connectors.nbp_max_requests_per_minute == 20
     assert s.fx.backfill_days == 90
     assert s.fx.stale_after_days == 5
+
+
+# --- risk thresholds -------------------------------------------------------------------
+
+
+def test_no_thresholds_are_shipped_yet(tmp_path: Path) -> None:
+    assert load_settings(write(tmp_path, "")).risk.thresholds == {}
+
+
+def test_user_file_adds_levels_for_a_new_indicator(tmp_path: Path) -> None:
+    s = load_settings(
+        write(
+            tmp_path,
+            "[risk.thresholds.vix_level]\n"
+            'direction = "higher_is_worse"\nwatch = 20\ndanger = 30.5\n'
+            "[risk.thresholds.yield_curve]\n"
+            'direction = "lower_is_worse"\nwatch = 0.5\ndanger = 0.0\n',
+        )
+    )
+    assert s.risk.thresholds["vix_level"] == Threshold("higher_is_worse", 20.0, 30.5)
+    assert s.risk.thresholds["yield_curve"] == Threshold("lower_is_worse", 0.5, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("body", "words"),
+    [
+        ('direction = "sideways"\nwatch = 1\ndanger = 2\n', "higher_is_worse"),
+        ("direction = 3\nwatch = 1\ndanger = 2\n", "higher_is_worse"),
+        ('direction = "higher_is_worse"\nwatch = 1\n', "missing 'danger'"),
+        ('direction = "higher_is_worse"\nwatch = "x"\ndanger = 2\n', "should be a number"),
+        ('direction = "higher_is_worse"\nwatch = true\ndanger = 2\n', "should be a number"),
+        ('direction = "higher_is_worse"\nwatch = 5\ndanger = 2\n', "below the danger"),
+        ('direction = "lower_is_worse"\nwatch = 1\ndanger = 2\n', "above the danger"),
+        ('direction = "higher_is_worse"\nwatch = 2\ndanger = 2\n', "below the danger"),
+        ('direction = "higher_is_worse"\nwatch = nan\ndanger = 2\n', "ordinary numbers"),
+        ('direction = "higher_is_worse"\nwatch = 1\ndanger = 2\nextra = 1\n', "extra"),
+    ],
+)
+def test_bad_threshold_sections_are_explained(tmp_path: Path, body: str, words: str) -> None:
+    with pytest.raises(SettingsError, match=words):
+        load_settings(write(tmp_path, "[risk.thresholds.vix_level]\n" + body))
+
+
+def test_threshold_name_must_be_a_plain_identifier(tmp_path: Path) -> None:
+    text = '[risk.thresholds."VIX Level"]\ndirection = "higher_is_worse"\nwatch = 1\ndanger = 2\n'
+    with pytest.raises(SettingsError, match="lower-case"):
+        load_settings(write(tmp_path, text))
+
+
+def test_threshold_must_be_a_section(tmp_path: Path) -> None:
+    with pytest.raises(SettingsError, match="must be a section"):
+        load_settings(write(tmp_path, "[risk.thresholds]\nvix_level = 20\n"))
+
+
+def test_other_risk_settings_still_reject_unknown_names(tmp_path: Path) -> None:
+    with pytest.raises(SettingsError, match="risk.weights"):
+        load_settings(write(tmp_path, "[risk.weights]\ncredit = 12\n"))
