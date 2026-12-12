@@ -99,3 +99,16 @@ second_factor_tries = 3
 max_failed_attempts = 5
 # ... for this many minutes. A correct sign-in resets the count.
 lockout_minutes = 15
+
+[risk.thresholds]
+# Each indicator is scored 0 (calm), 1 (watch) or 2 (danger) from its own levels. Add one
+# section per indicator, named like the indicator. A value exactly on a level counts as
+# having reached it, and danger wins over watch. Example:
+#
+#   [risk.thresholds.vix_level]
+#   direction = "higher_is_worse"   # or "lower_is_worse", as for the yield curve
+#   watch = 20.0                    # must be below danger when higher is worse
+#   danger = 30.0
+#
+# The levels for each built-in indicator are added to this file together with the
+# connector that supplies it.

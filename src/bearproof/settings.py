@@ -14,10 +14,16 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, TypeVar
 
+from bearproof.risk.readings import is_valid_id
+from bearproof.risk.scoring import DIRECTIONS, ScoringError, Threshold
+
 ENV_PREFIX = "BEARPROOF_"
 SETTINGS_FILE_ENV = "BEARPROOF_SETTINGS_FILE"
 
 T = TypeVar("T")
+
+# Indicator names are free-form here, so new indicators can be given levels in the user file.
+THRESHOLDS_PATH = "risk.thresholds."
 
 
 class SettingsError(ValueError):
@@ -94,6 +100,12 @@ class WebSettings:
 
 
 @dataclass(frozen=True)
+class RiskSettings:
+    # Watch and danger levels by indicator name, from the [risk.thresholds.*] sections.
+    thresholds: dict[str, Threshold]
+
+
+@dataclass(frozen=True)
 class Settings:
     general: GeneralSettings
     congress: CongressSettings
@@ -103,6 +115,7 @@ class Settings:
     fx: FxSettings
     schedule: ScheduleSettings
     web: WebSettings
+    risk: RiskSettings
 
 
 @dataclass(frozen=True)
@@ -127,6 +140,9 @@ def _merge(base: dict[str, Any], override: Mapping[str, Any], path: str = "") ->
     result = dict(base)
     for key, value in override.items():
         where = f"{path}{key}"
+        if key not in base and path == THRESHOLDS_PATH:
+            result[key] = value  # a new indicator; its levels are checked when settings are built
+            continue
         if key not in base:
             raise SettingsError(
                 f"Unknown setting '{where}'. Check the spelling in your settings file."
@@ -157,6 +173,47 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str) -> T:
             )
         kwargs[f.name] = raw
     return cls(**kwargs)
+
+
+def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
+    thresholds: dict[str, Threshold] = {}
+    for name, raw in data["thresholds"].items():
+        where = f"risk.thresholds.{name}"
+        if not is_valid_id(name):
+            raise SettingsError(
+                f"The indicator name '{name}' in '{where}' should use lower-case letters, "
+                "digits and underscores, starting with a letter."
+            )
+        if not isinstance(raw, Mapping):
+            raise SettingsError(
+                f"Setting '{where}' must be a section with direction, watch and danger."
+            )
+        unknown = set(raw) - {"direction", "watch", "danger"}
+        if unknown:
+            raise SettingsError(f"Unknown setting '{where}.{sorted(unknown)[0]}'.")
+        missing = [k for k in ("direction", "watch", "danger") if k not in raw]
+        if missing:
+            raise SettingsError(f"Setting '{where}' is missing '{missing[0]}'.")
+        direction = raw["direction"]
+        if not isinstance(direction, str) or direction not in DIRECTIONS:
+            raise SettingsError(
+                f"Setting '{where}.direction' must be 'higher_is_worse' or 'lower_is_worse'."
+            )
+        levels: dict[str, float] = {}
+        for key in ("watch", "danger"):
+            level = raw[key]
+            if isinstance(level, bool) or not isinstance(level, int | float):
+                raise SettingsError(f"Setting '{where}.{key}' should be a number.")
+            levels[key] = float(level)
+        try:
+            thresholds[name] = Threshold(
+                direction=direction,  # type: ignore[arg-type]
+                watch=levels["watch"],
+                danger=levels["danger"],
+            )
+        except ScoringError as exc:
+            raise SettingsError(f"Setting '{where}': {exc}") from exc
+    return RiskSettings(thresholds)
 
 
 def _validate(settings: Settings) -> None:
@@ -266,6 +323,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         fx=_build(FxSettings, data["fx"], "fx"),
         schedule=_build(ScheduleSettings, data["schedule"], "schedule"),
         web=_build(WebSettings, data["web"], "web"),
+        risk=_build_risk(data["risk"]),
     )
     _validate(settings)
     return settings

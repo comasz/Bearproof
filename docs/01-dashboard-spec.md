@@ -129,6 +129,13 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - Keep a daily history of the total and of every group so the trend can be charted.
 - **World events and news** do not change any indicator. The AI analyst may add or subtract up to 5 points as a separate, labelled "news adjustment", with its reasons and sources shown. The rule-based score and the adjusted score are always both visible.
 
+**How scoring is set up (implemented):**
+
+- Each indicator is scored from its own levels in the settings file, one `[risk.thresholds.<indicator_name>]` section per indicator with `direction` (`higher_is_worse` or `lower_is_worse`), `watch` and `danger`. When higher is worse the watch level must be below the danger level, and the other way round when lower is worse; levels in the wrong order are refused with a plain message.
+- A value exactly on a level counts as having reached it, and danger wins over watch. A missing or non-numeric value is never scored: it is left out, as described below.
+- An indicator with no levels set is reported in plain words, never guessed. The levels for each built-in indicator are added to the default settings together with the connector that supplies it.
+- Readings are stored as history in the database, one row per indicator and as-of time, with the group, value, previous value, score, one-line note, source name and source link (http or https only). The newest reading of each indicator is what the score uses, and the whole history feeds the charts.
+
 **Insider and big-investor rules:**
 
 Insiders sell for many personal reasons (taxes, a house, spreading their wealth) but buy on the open market for one: they expect the shares to rise. Buying is therefore the stronger signal, and the rules below keep routine paperwork from drowning it out.

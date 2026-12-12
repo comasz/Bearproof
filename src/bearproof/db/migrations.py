@@ -113,12 +113,30 @@ CREATE TABLE login_throttle (
 );
 """
 
+_INDICATOR_READINGS = """
+CREATE TABLE indicator_readings (
+    indicator_id   TEXT NOT NULL,
+    group_name     TEXT NOT NULL,
+    as_of          TEXT NOT NULL,
+    value          REAL NOT NULL,
+    previous_value REAL,
+    score          INTEGER NOT NULL CHECK (score IN (0, 1, 2)),
+    note           TEXT NOT NULL,
+    source_name    TEXT NOT NULL,
+    source_url     TEXT NOT NULL,
+    recorded_at    TEXT NOT NULL,
+    PRIMARY KEY (indicator_id, as_of)
+);
+CREATE INDEX idx_indicator_readings_group ON indicator_readings (group_name, as_of);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _HOLDINGS),
     (2, _PRICES),
     (3, _FX_RATES),
     (4, _COLLECTOR_RUNS),
     (5, _LOGIN),
+    (6, _INDICATOR_READINGS),
 )
 
 
