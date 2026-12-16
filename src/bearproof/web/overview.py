@@ -10,13 +10,15 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from bearproof.risk.bands import BAND_NAMES
+
 # Limits from the dashboard spec: no list on the main view has more than seven items.
 MAX_LIST_ITEMS = 7
 MAX_ACTIONS = 3
 MAX_KEY_DATES = 3
 MAX_BRIEFING_BULLETS = 5
 
-BANDS = ("Calm", "Watch", "Elevated", "High", "Extreme")
+BANDS = BAND_NAMES
 RISK_LABELS = ("Lower", "Medium", "High")
 SIGNAL_WORDS = ("Calm", "Watch", "Danger", "Off", "No data")
 
