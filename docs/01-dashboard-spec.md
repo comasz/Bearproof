@@ -136,6 +136,15 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - An indicator with no levels set is reported in plain words, never guessed. The levels for each built-in indicator are added to the default settings together with the connector that supplies it.
 - Readings are stored as history in the database, one row per indicator and as-of time, with the group, value, previous value, score, one-line note, source name and source link (http or https only). The newest reading of each indicator is what the score uses, and the whole history feeds the charts.
 
+**How the total is built (implemented):**
+
+- Weights live under `[risk.weights]` in the settings file, one entry per group, and must add up to 100 (the settings are refused otherwise, with a message that says what they add up to). The defaults are the weights in the table above. A weight of 0 switches a group off: its indicators are not counted at all. A private profile can add groups of its own, as long as the total stays 100.
+- A group's points are its average indicator score (0, 1 or 2) divided by 2 and multiplied by its weight, so a group can never add more than its weight. The total is the sum of the group points, and the group points always add up to the total. For display, whole-number group points are rounded so that they also add up to the whole-number total.
+- Only the newest reading of each indicator counts. A reading is stale when it is older than `risk.stale_after_days` (default 5 days, which covers a long weekend), or older than the limit for its group in `[risk.stale_after_days_by_group]`, which is longer for weekly and monthly sources. A reading dated more than a day in the future is not trusted. An indicator with no usable reading is left out, and the rest of its group carries its weight: it is never counted as calm.
+- A group with no usable indicator at all cannot be averaged. Its weight is spread over the groups that have data, in proportion to their weights, so the total still uses the whole 0 to 100 scale, and the group is shown as having no data.
+- If the groups that have data hold less than `risk.min_available_weight_percent` of the total weight (default 50), no total is shown. The dashboard says the score is not available yet and why, instead of stretching a few indicators over the whole scale.
+- "X of N indicators available" counts the indicators in groups that are switched on: N is every configured indicator, X is those with a current reading.
+
 **Insider and big-investor rules:**
 
 Insiders sell for many personal reasons (taxes, a house, spreading their wealth) but buy on the open market for one: they expect the shares to rise. Buying is therefore the stronger signal, and the rules below keep routine paperwork from drowning it out.
