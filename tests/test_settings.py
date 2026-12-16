@@ -173,5 +173,67 @@ def test_threshold_must_be_a_section(tmp_path: Path) -> None:
 
 
 def test_other_risk_settings_still_reject_unknown_names(tmp_path: Path) -> None:
-    with pytest.raises(SettingsError, match="risk.weights"):
-        load_settings(write(tmp_path, "[risk.weights]\ncredit = 12\n"))
+    with pytest.raises(SettingsError, match="risk.colours"):
+        load_settings(write(tmp_path, "[risk.colours]\ncredit = 12\n"))
+    with pytest.raises(SettingsError, match="risk.stale_after_hours"):
+        load_settings(write(tmp_path, "[risk]\nstale_after_hours = 3\n"))
+
+
+# --- risk group weights and staleness ------------------------------------------------------
+
+
+def test_default_weights_cover_the_thirteen_groups_and_add_up_to_100() -> None:
+    weights = load_settings(None).risk.weights
+    assert len(weights) == 13
+    assert weights["credit"] == 12.0
+    assert weights["congress"] == 4.0
+    assert sum(weights.values()) == 100.0
+
+
+def test_default_staleness_limits() -> None:
+    r = load_settings(None).risk
+    assert r.stale_after_days == 5
+    assert r.stale_after_days_by_group["positioning"] == 60
+    assert r.min_available_weight_percent == 50.0
+
+
+def test_user_file_can_move_weight_between_groups(tmp_path: Path) -> None:
+    s = load_settings(write(tmp_path, "[risk.weights]\ncredit = 14\nhistory = 2\n"))
+    assert s.risk.weights["credit"] == 14.0
+    assert s.risk.weights["history"] == 2.0
+    assert s.risk.weights["volatility"] == 10.0
+
+
+def test_user_file_can_switch_off_a_group_and_add_one_of_its_own(tmp_path: Path) -> None:
+    s = load_settings(write(tmp_path, "[risk.weights]\nhistory = 0\nmy_group = 4\n"))
+    assert s.risk.weights["history"] == 0.0
+    assert s.risk.weights["my_group"] == 4.0
+
+
+def test_weights_that_do_not_add_up_to_100_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(SettingsError, match="add up to 100, but they add up to 102"):
+        load_settings(write(tmp_path, "[risk.weights]\ncredit = 14\n"))
+
+
+@pytest.mark.parametrize(
+    ("body", "words"),
+    [
+        ("[risk.weights]\ncredit = -2\nhistory = 18\n", "zero or more"),
+        ('[risk.weights]\ncredit = "big"\n', "should be a number"),
+        ("[risk.weights]\ncredit = true\n", "should be a number"),
+        ("[risk.weights]\ncredit = nan\n", "zero or more"),
+        ('[risk.weights]\n"Big Group" = 0\n', "lower-case"),
+        ("[risk]\nstale_after_days = 0\n", "between 1 and 365"),
+        ("[risk]\nstale_after_days = 2.5\n", "whole number"),
+        ("[risk]\nstale_after_days = true\n", "whole number"),
+        ("[risk.stale_after_days_by_group]\neconomy = 400\n", "economy"),
+        ('[risk.stale_after_days_by_group]\n"Odd Name" = 4\n', "lower-case"),
+        ("[risk]\nmin_available_weight_percent = 0\n", "1 to 100"),
+        ("[risk]\nmin_available_weight_percent = 101\n", "1 to 100"),
+        ('[risk]\nmin_available_weight_percent = "half"\n', "should be a number"),
+        ("[risk]\nweights = 3\n", "must be a section"),
+    ],
+)
+def test_bad_weights_and_staleness_are_explained(tmp_path: Path, body: str, words: str) -> None:
+    with pytest.raises(SettingsError, match=words):
+        load_settings(write(tmp_path, body))

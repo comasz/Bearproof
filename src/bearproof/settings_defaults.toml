@@ -100,6 +100,41 @@ max_failed_attempts = 5
 # ... for this many minutes. A correct sign-in resets the count.
 lockout_minutes = 15
 
+[risk]
+# A reading older than this many days is left out of the score as stale. Weekly and monthly
+# sources have their own, longer limits below.
+stale_after_days = 5
+# The score is only shown when the groups that have data carry at least this share of the total
+# weight (in percent). Below that, the dashboard says the score is not available instead of
+# stretching a few indicators over the whole scale.
+min_available_weight_percent = 50
+
+[risk.weights]
+# How many of the 100 points each group can add. They must add up to 100. A weight of 0 switches
+# a group off: its indicators are not counted. A private profile may add groups of its own.
+market_trend = 10
+volatility = 10
+options = 8
+big_investors = 8
+positioning = 6
+breadth = 10
+credit = 12
+cash_and_liquidity = 8
+economy = 10
+sentiment = 6
+safe_havens = 4
+congress = 4
+history = 4
+
+[risk.stale_after_days_by_group]
+# Groups fed by weekly or monthly sources, which would otherwise always look stale.
+big_investors = 10
+positioning = 60
+cash_and_liquidity = 10
+economy = 45
+sentiment = 10
+congress = 10
+
 [risk.thresholds]
 # Each indicator is scored 0 (calm), 1 (watch) or 2 (danger) from its own levels. Add one
 # section per indicator, named like the indicator. A value exactly on a level counts as
