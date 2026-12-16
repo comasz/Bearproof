@@ -130,6 +130,37 @@ CREATE TABLE indicator_readings (
 CREATE INDEX idx_indicator_readings_group ON indicator_readings (group_name, as_of);
 """
 
+_RISK_HISTORY = """
+CREATE TABLE risk_score_days (
+    score_date             TEXT PRIMARY KEY,
+    total                  REAL,
+    shown_total            INTEGER,
+    band                   TEXT,
+    available              INTEGER NOT NULL,
+    expected               INTEGER NOT NULL,
+    covered_weight_percent REAL NOT NULL,
+    unavailable_reason     TEXT,
+    computed_at            TEXT NOT NULL,
+    CHECK ((total IS NULL) = (shown_total IS NULL)),
+    CHECK ((total IS NULL) = (band IS NULL)),
+    CHECK ((total IS NULL) = (unavailable_reason IS NOT NULL))
+);
+
+CREATE TABLE risk_group_days (
+    score_date   TEXT NOT NULL REFERENCES risk_score_days (score_date) ON DELETE CASCADE,
+    group_name   TEXT NOT NULL,
+    position     INTEGER NOT NULL,
+    weight       REAL NOT NULL,
+    points       REAL NOT NULL,
+    shown_points INTEGER,
+    average      REAL,
+    available    INTEGER NOT NULL,
+    expected     INTEGER NOT NULL,
+    PRIMARY KEY (score_date, group_name)
+);
+CREATE INDEX idx_risk_group_days_group ON risk_group_days (group_name, score_date);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _HOLDINGS),
     (2, _PRICES),
@@ -137,6 +168,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (4, _COLLECTOR_RUNS),
     (5, _LOGIN),
     (6, _INDICATOR_READINGS),
+    (7, _RISK_HISTORY),
 )
 
 

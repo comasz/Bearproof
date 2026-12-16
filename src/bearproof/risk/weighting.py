@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from bearproof.risk.bands import whole_score
 from bearproof.risk.readings import IndicatorReading
 from bearproof.settings import WEIGHT_TOTAL, RiskSettings
 
@@ -69,15 +70,21 @@ class RiskScore:
     def availability_label(self) -> str:
         return f"{self.available} of {self.expected} indicators available"
 
+    @property
+    def whole_total(self) -> int | None:
+        """The total as the whole number shown on screen, or None when there is no total."""
+        return None if self.total is None else whole_score(self.total)
+
     def whole_points(self) -> dict[str, int]:
         """Group points as whole numbers that add up to the whole-number total.
 
         Rounding each group on its own can leave the groups one or two points away from the
         total. The largest remainders are rounded up instead, so what is shown always adds up.
         """
-        if self.total is None:
+        shown = self.whole_total
+        if shown is None:
             return {}
-        return _round_to_total({g.group: g.points for g in self.groups}, round(self.total))
+        return _round_to_total({g.group: g.points for g in self.groups}, shown)
 
 
 def _round_to_total(values: Mapping[str, float], target: int) -> dict[str, int]:
