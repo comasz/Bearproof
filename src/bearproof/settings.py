@@ -6,6 +6,7 @@ Secrets are read only from environment variables and are never part of the setti
 
 from __future__ import annotations
 
+import math
 import os
 import tomllib
 from collections.abc import Mapping
@@ -22,8 +23,10 @@ SETTINGS_FILE_ENV = "BEARPROOF_SETTINGS_FILE"
 
 T = TypeVar("T")
 
-# Indicator names are free-form here, so new indicators can be given levels in the user file.
-THRESHOLDS_PATH = "risk.thresholds."
+# Names in these sections are free-form, so a user file can add its own indicators and groups.
+# Their values are checked when the settings are built.
+OPEN_SECTIONS = ("risk.thresholds.", "risk.weights.", "risk.stale_after_days_by_group.")
+WEIGHT_TOTAL = 100.0
 
 
 class SettingsError(ValueError):
@@ -103,6 +106,13 @@ class WebSettings:
 class RiskSettings:
     # Watch and danger levels by indicator name, from the [risk.thresholds.*] sections.
     thresholds: dict[str, Threshold]
+    # Points each indicator group can add to the 0 to 100 score, adding up to 100.
+    weights: dict[str, float]
+    stale_after_days: int
+    # Days after which a reading of a group is stale, where it differs from ``stale_after_days``.
+    stale_after_days_by_group: dict[str, int]
+    # Share of the total weight (percent) that must have data for a score to be shown.
+    min_available_weight_percent: float
 
 
 @dataclass(frozen=True)
@@ -140,8 +150,8 @@ def _merge(base: dict[str, Any], override: Mapping[str, Any], path: str = "") ->
     result = dict(base)
     for key, value in override.items():
         where = f"{path}{key}"
-        if key not in base and path == THRESHOLDS_PATH:
-            result[key] = value  # a new indicator; its levels are checked when settings are built
+        if key not in base and path in OPEN_SECTIONS:
+            result[key] = value
             continue
         if key not in base:
             raise SettingsError(
@@ -213,7 +223,52 @@ def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
             )
         except ScoringError as exc:
             raise SettingsError(f"Setting '{where}': {exc}") from exc
-    return RiskSettings(thresholds)
+    weights = _build_weights(data["weights"])
+    stale_after = _whole_number("risk.stale_after_days", data["stale_after_days"])
+    by_group = {
+        _group_name("risk.stale_after_days_by_group", name): _whole_number(
+            f"risk.stale_after_days_by_group.{name}", days
+        )
+        for name, days in data["stale_after_days_by_group"].items()
+    }
+    minimum = data["min_available_weight_percent"]
+    if isinstance(minimum, bool) or not isinstance(minimum, int | float):
+        raise SettingsError("Setting 'risk.min_available_weight_percent' should be a number.")
+    return RiskSettings(thresholds, weights, stale_after, by_group, float(minimum))
+
+
+def _group_name(section: str, name: str) -> str:
+    if not is_valid_id(name):
+        raise SettingsError(
+            f"The group name '{name}' in '{section}' should use lower-case letters, "
+            "digits and underscores, starting with a letter."
+        )
+    return name
+
+
+def _whole_number(where: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SettingsError(f"Setting '{where}' should be a whole number.")
+    return value
+
+
+def _build_weights(raw: Mapping[str, Any]) -> dict[str, float]:
+    weights: dict[str, float] = {}
+    for name, value in raw.items():
+        where = f"risk.weights.{name}"
+        _group_name("risk.weights", name)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise SettingsError(f"Setting '{where}' should be a number.")
+        if not math.isfinite(value) or value < 0:
+            raise SettingsError(f"Setting '{where}' must be an ordinary number, zero or more.")
+        weights[name] = float(value)
+    total = sum(weights.values())
+    if abs(total - WEIGHT_TOTAL) > 1e-6:
+        raise SettingsError(
+            f"The group weights in 'risk.weights' must add up to 100, but they add up to "
+            f"{total:g}. Change another group's weight when you change one."
+        )
+    return weights
 
 
 def _validate(settings: Settings) -> None:
@@ -261,7 +316,20 @@ def _validate(settings: Settings) -> None:
         raise SettingsError("Setting 'schedule.retry_after_minutes' must be between 1 and 1440.")
     if not 1 <= sc.max_attempts <= 10:
         raise SettingsError("Setting 'schedule.max_attempts' must be between 1 and 10.")
+    _validate_risk(settings.risk)
     _validate_web(settings.web)
+
+
+def _validate_risk(r: RiskSettings) -> None:
+    if not 1 <= r.stale_after_days <= 365:
+        raise SettingsError("Setting 'risk.stale_after_days' must be between 1 and 365.")
+    for name, days in r.stale_after_days_by_group.items():
+        if not 1 <= days <= 365:
+            raise SettingsError(
+                f"Setting 'risk.stale_after_days_by_group.{name}' must be between 1 and 365."
+            )
+    if not 1 <= r.min_available_weight_percent <= 100:
+        raise SettingsError("Setting 'risk.min_available_weight_percent' must be 1 to 100.")
 
 
 def _validate_web(w: WebSettings) -> None:
