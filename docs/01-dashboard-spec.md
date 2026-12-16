@@ -145,6 +145,14 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - If the groups that have data hold less than `risk.min_available_weight_percent` of the total weight (default 50), no total is shown. The dashboard says the score is not available yet and why, instead of stretching a few indicators over the whole scale.
 - "X of N indicators available" counts the indicators in groups that are switched on: N is every configured indicator, X is those with a current reading.
 
+**Bands and daily history (implemented):**
+
+- The five bands and their plain meanings are the table above. The first score of each band is a setting under `[risk.bands]` (`watch`, `elevated`, `high`, `extreme`; Calm always starts at 0 and Extreme runs to 100). Each band must start above the one before it, or the settings are refused with a plain message.
+- The band is decided from the whole-number score as shown on screen, with halves rounded up. A total of 24.6 is shown as 25 and is a Watch, so the number and the word on the banner never disagree.
+- Every day keeps one record: the total, its band, the points of every group (both exact and as the whole numbers that add up to the shown total), how many indicators were available, and when it was worked out. Working the same day out again replaces it, but a result is never replaced by one that was worked out earlier.
+- A day on which no total could be given is kept too, with the reason in plain words and no band, so a chart shows a gap instead of a made-up number.
+- "Change since yesterday" compares the shown total with the last earlier day that had one, and says which day that was, so a weekend or a gap in the data is not read as no change.
+
 **Insider and big-investor rules:**
 
 Insiders sell for many personal reasons (taxes, a house, spreading their wealth) but buy on the open market for one: they expect the shares to rise. Buying is therefore the stronger signal, and the rules below keep routine paperwork from drowning it out.

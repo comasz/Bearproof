@@ -237,3 +237,34 @@ def test_weights_that_do_not_add_up_to_100_are_refused(tmp_path: Path) -> None:
 def test_bad_weights_and_staleness_are_explained(tmp_path: Path, body: str, words: str) -> None:
     with pytest.raises(SettingsError, match=words):
         load_settings(write(tmp_path, body))
+
+
+# --- risk bands ----------------------------------------------------------------------------
+
+
+def test_default_bands_match_the_spec() -> None:
+    bands = load_settings(None).risk.bands
+    assert bands.starts == (25, 45, 65, 80)
+
+
+def test_user_file_can_move_one_band_edge(tmp_path: Path) -> None:
+    bands = load_settings(write(tmp_path, "[risk.bands]\nhigh = 70\n")).risk.bands
+    assert bands.starts == (25, 45, 70, 80)
+
+
+@pytest.mark.parametrize(
+    ("body", "words"),
+    [
+        ("elevated = 20\n", "Elevated band must start above the Watch band"),
+        ("extreme = 101\n", "between 1 and 100"),
+        ("watch = 0\n", "between 1 and 100"),
+        ("watch = 25.5\n", "should be a whole number"),
+        ('watch = "low"\n', "should be a whole number"),
+        ("calm = 0\n", "risk.bands.calm"),
+    ],
+)
+def test_bad_band_settings_are_refused_in_plain_words(
+    tmp_path: Path, body: str, words: str
+) -> None:
+    with pytest.raises(SettingsError, match=words):
+        load_settings(write(tmp_path, "[risk.bands]\n" + body))

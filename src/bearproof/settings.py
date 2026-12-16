@@ -15,6 +15,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, TypeVar
 
+from bearproof.risk.bands import BandError, BandLevels
 from bearproof.risk.readings import is_valid_id
 from bearproof.risk.scoring import DIRECTIONS, ScoringError, Threshold
 
@@ -113,6 +114,8 @@ class RiskSettings:
     stale_after_days_by_group: dict[str, int]
     # Share of the total weight (percent) that must have data for a score to be shown.
     min_available_weight_percent: float
+    # The first whole-number score of each band above Calm, from [risk.bands].
+    bands: BandLevels
 
 
 @dataclass(frozen=True)
@@ -234,7 +237,20 @@ def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
     minimum = data["min_available_weight_percent"]
     if isinstance(minimum, bool) or not isinstance(minimum, int | float):
         raise SettingsError("Setting 'risk.min_available_weight_percent' should be a number.")
-    return RiskSettings(thresholds, weights, stale_after, by_group, float(minimum))
+    return RiskSettings(
+        thresholds, weights, stale_after, by_group, float(minimum), _build_bands(data["bands"])
+    )
+
+
+def _build_bands(raw: Mapping[str, Any]) -> BandLevels:
+    starts: dict[str, int] = {}
+    for key in ("watch", "elevated", "high", "extreme"):
+        value = _whole_number(f"risk.bands.{key}", raw[key])
+        starts[key] = value
+    try:
+        return BandLevels(**starts)
+    except BandError as exc:
+        raise SettingsError(f"Setting 'risk.bands': {exc}") from exc
 
 
 def _group_name(section: str, name: str) -> str:

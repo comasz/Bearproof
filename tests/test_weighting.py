@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from bearproof.risk.bands import BandLevels
 from bearproof.risk.readings import IndicatorReading, Score
 from bearproof.risk.weighting import WeightingError, compute_score
 from bearproof.settings import RiskSettings
@@ -15,6 +16,7 @@ SETTINGS = RiskSettings(
     stale_after_days=5,
     stale_after_days_by_group={"mood": 20},
     min_available_weight_percent=50.0,
+    bands=BandLevels(25, 45, 65, 80),
 )
 
 EXPECTED = {
@@ -244,3 +246,11 @@ def test_whole_points_never_leave_their_group_weight_by_more_than_one(score: Sco
     assert sum(whole.values()) == round(result.total or 0)
     for g in result.groups:
         assert abs(whole[g.group] - g.points) < 1.0
+
+
+def test_whole_total_is_the_shown_number_and_missing_without_a_total() -> None:
+    full = compute_score(EXPECTED, everything(2), SETTINGS, NOW)
+    assert full.whole_total == 100
+    none = compute_score(EXPECTED, [], SETTINGS, NOW)
+    assert none.total is None and none.whole_total is None
+    assert none.whole_points() == {}

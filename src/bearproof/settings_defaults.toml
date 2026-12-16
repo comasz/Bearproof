@@ -126,6 +126,15 @@ safe_havens = 4
 congress = 4
 history = 4
 
+[risk.bands]
+# The lowest whole-number score of each band. Calm starts at 0 and Extreme runs up to 100. The
+# band is decided from the score as it is shown, rounded to a whole number. Each band must start
+# above the one before it.
+watch = 25
+elevated = 45
+high = 65
+extreme = 80
+
 [risk.stale_after_days_by_group]
 # Groups fed by weekly or monthly sources, which would otherwise always look stale.
 big_investors = 10
