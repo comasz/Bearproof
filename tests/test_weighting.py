@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from bearproof.risk.bands import BandLevels
 from bearproof.risk.readings import IndicatorReading, Score
 from bearproof.risk.weighting import WeightingError, compute_score
 from bearproof.settings import RiskSettings
@@ -15,6 +16,7 @@ SETTINGS = RiskSettings(
     stale_after_days=5,
     stale_after_days_by_group={"mood": 20},
     min_available_weight_percent=50.0,
+    bands=BandLevels(25, 45, 65, 80),
 )
 
 EXPECTED = {
