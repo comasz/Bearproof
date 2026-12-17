@@ -188,10 +188,11 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str) -> T:
     return cls(**kwargs)
 
 
-def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
+def build_thresholds(raw_section: Mapping[str, Any], section: str) -> dict[str, Threshold]:
+    """Check and build watch/danger levels. ``section`` names the table in error messages."""
     thresholds: dict[str, Threshold] = {}
-    for name, raw in data["thresholds"].items():
-        where = f"risk.thresholds.{name}"
+    for name, raw in raw_section.items():
+        where = f"{section}.{name}"
         if not is_valid_id(name):
             raise SettingsError(
                 f"The indicator name '{name}' in '{where}' should use lower-case letters, "
@@ -226,10 +227,15 @@ def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
             )
         except ScoringError as exc:
             raise SettingsError(f"Setting '{where}': {exc}") from exc
-    weights = _build_weights(data["weights"])
-    stale_after = _whole_number("risk.stale_after_days", data["stale_after_days"])
+    return thresholds
+
+
+def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
+    thresholds = build_thresholds(data["thresholds"], "risk.thresholds")
+    weights = build_weights(data["weights"])
+    stale_after = whole_number("risk.stale_after_days", data["stale_after_days"])
     by_group = {
-        _group_name("risk.stale_after_days_by_group", name): _whole_number(
+        group_name("risk.stale_after_days_by_group", name): whole_number(
             f"risk.stale_after_days_by_group.{name}", days
         )
         for name, days in data["stale_after_days_by_group"].items()
@@ -245,7 +251,7 @@ def _build_risk(data: Mapping[str, Any]) -> RiskSettings:
 def _build_bands(raw: Mapping[str, Any]) -> BandLevels:
     starts: dict[str, int] = {}
     for key in ("watch", "elevated", "high", "extreme"):
-        value = _whole_number(f"risk.bands.{key}", raw[key])
+        value = whole_number(f"risk.bands.{key}", raw[key])
         starts[key] = value
     try:
         return BandLevels(**starts)
@@ -253,7 +259,7 @@ def _build_bands(raw: Mapping[str, Any]) -> BandLevels:
         raise SettingsError(f"Setting 'risk.bands': {exc}") from exc
 
 
-def _group_name(section: str, name: str) -> str:
+def group_name(section: str, name: str) -> str:
     if not is_valid_id(name):
         raise SettingsError(
             f"The group name '{name}' in '{section}' should use lower-case letters, "
@@ -262,17 +268,18 @@ def _group_name(section: str, name: str) -> str:
     return name
 
 
-def _whole_number(where: str, value: object) -> int:
+def whole_number(where: str, value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise SettingsError(f"Setting '{where}' should be a whole number.")
     return value
 
 
-def _build_weights(raw: Mapping[str, Any]) -> dict[str, float]:
+def build_weights(raw: Mapping[str, Any], section: str = "risk.weights") -> dict[str, float]:
+    """Check group weights: ordinary numbers, zero or more, adding up to 100."""
     weights: dict[str, float] = {}
     for name, value in raw.items():
-        where = f"risk.weights.{name}"
-        _group_name("risk.weights", name)
+        where = f"{section}.{name}"
+        group_name(section, name)
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise SettingsError(f"Setting '{where}' should be a number.")
         if not math.isfinite(value) or value < 0:
@@ -281,7 +288,7 @@ def _build_weights(raw: Mapping[str, Any]) -> dict[str, float]:
     total = sum(weights.values())
     if abs(total - WEIGHT_TOTAL) > 1e-6:
         raise SettingsError(
-            f"The group weights in 'risk.weights' must add up to 100, but they add up to "
+            f"The group weights in '{section}' must add up to 100, but they add up to "
             f"{total:g}. Change another group's weight when you change one."
         )
     return weights

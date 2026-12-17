@@ -153,6 +153,14 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - A day on which no total could be given is kept too, with the reason in plain words and no band, so a chart shows a gap instead of a made-up number.
 - "Change since yesterday" compares the shown total with the last earlier day that had one, and says which day that was, so a weekend or a gap in the data is not read as no change.
 
+**Indicator set and private profiles (implemented):**
+
+- The built-in indicators and their groups are listed in one place (the indicator catalogue). They are the example indicators in the table above, split into 28 named indicators, and they decide what "N" is in "X of N indicators available".
+- A private profile is one TOML file that git ignores. It is read from the file named in `BEARPROOF_PROFILE_FILE`, otherwise from `profiles/private/profile.toml` if that exists. A file that is named but missing is an error; with no file the built-in set is used.
+- A profile may have these parts, all optional: `remove_indicators` (a list of built-in names to drop), `[indicators.<name>]` (a `group`, and optionally a plain-language `label`, to add an indicator or move a built-in one to another group), `[thresholds.<name>]` (the same direction, watch and danger as in the settings file), `[weights]` and `[stale_after_days_by_group]`. Where the profile and the defaults differ, the profile wins.
+- The merged set is checked before it is used. The weights must still add up to 100 (a profile that changes one weight has to change another), every indicator's group must have a weight, and levels set for a name that is not an indicator are refused with a suggestion for the closest real name, so a typo never leaves an indicator quietly unscored. Contradictions (an indicator both removed and defined) and unknown parts of the file are refused in plain words.
+- Indicators in switched-on groups that have no levels yet can be listed, so the dashboard can say which ones cannot be scored.
+
 **Insider and big-investor rules:**
 
 Insiders sell for many personal reasons (taxes, a house, spreading their wealth) but buy on the open market for one: they expect the shares to rise. Buying is therefore the stronger signal, and the rules below keep routine paperwork from drowning it out.
