@@ -161,6 +161,14 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - The merged set is checked before it is used. The weights must still add up to 100 (a profile that changes one weight has to change another), every indicator's group must have a weight, and levels set for a name that is not an indicator are refused with a suggestion for the closest real name, so a typo never leaves an indicator quietly unscored. Contradictions (an indicator both removed and defined) and unknown parts of the file are refused in plain words.
 - Indicators in switched-on groups that have no levels yet can be listed, so the dashboard can say which ones cannot be scored.
 
+**FRED indicators (implemented):**
+
+- Six built-in indicators come from FRED: the high-yield spread (series BAMLH0A0HYM2) and its change over the last 20 published days, the 2-year Treasury yield (DGS2), the 10-year minus 2-year yield curve (T10Y2Y), weekly jobless claims as a 4-week average (IC4WSA) and the change in the Federal Reserve balance sheet over 13 weeks (WALCL). Each has starting watch and danger levels under `[risk.thresholds.*]` in the settings file; they are a starting point to adjust, not advice.
+- Only indicators the loaded profile expects are fetched, and a series shared by two indicators is requested once. Each reading is stored with the date of the newest figure used, its previous value, a one-sentence note saying where it stands against its levels, and a link to the FRED page of the series.
+- FRED writes a missing value as "." and such days are skipped, never read as zero. If the key is missing or rejected, or the limit is reached, the remaining requests are skipped and the reason is stated once. Any other failure affects only that series. Earlier readings always stay stored and are left out of the score once they are too old (see the stale limits above).
+- The key is read from `BEARPROOF_FRED_API_KEY`. FRED can only take it as a request parameter, so it is never saved with the raw answers or shown in a message. The raw answers stay in the private database; the high-yield spread is third-party data (see the legal document) and never goes into screenshots, docs or sample files.
+- Not yet connected to `task fetch-data`; that wiring comes with the scoring command.
+
 **Insider and big-investor rules:**
 
 Insiders sell for many personal reasons (taxes, a house, spreading their wealth) but buy on the open market for one: they expect the shares to rise. Buying is therefore the stronger signal, and the rules below keep routine paperwork from drowning it out.
