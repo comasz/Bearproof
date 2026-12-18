@@ -123,8 +123,16 @@ def test_fx_defaults() -> None:
 # --- risk thresholds -------------------------------------------------------------------
 
 
-def test_no_thresholds_are_shipped_yet(tmp_path: Path) -> None:
-    assert load_settings(write(tmp_path, "")).risk.thresholds == {}
+def test_levels_for_the_fred_indicators_are_shipped(tmp_path: Path) -> None:
+    levels = load_settings(write(tmp_path, "")).risk.thresholds
+    assert levels["hy_spread"] == Threshold("higher_is_worse", 4.5, 6.5)
+    assert levels["yield_curve_10y_2y"] == Threshold("lower_is_worse", 0.25, 0.0)
+    assert levels["jobless_claims"] == Threshold("higher_is_worse", 250000.0, 300000.0)
+
+
+def test_user_file_overrides_one_shipped_level(tmp_path: Path) -> None:
+    s = load_settings(write(tmp_path, "[risk.thresholds.hy_spread]\nwatch = 5.0\n"))
+    assert s.risk.thresholds["hy_spread"] == Threshold("higher_is_worse", 5.0, 6.5)
 
 
 def test_user_file_adds_levels_for_a_new_indicator(tmp_path: Path) -> None:

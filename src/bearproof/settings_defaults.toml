@@ -155,4 +155,44 @@ congress = 10
 #   danger = 30.0
 #
 # The levels for each built-in indicator are added to this file together with the
-# connector that supplies it.
+# connector that supplies it. They are starting points, not advice: change them to suit you.
+
+# --- from FRED ---
+
+[risk.thresholds.hy_spread]
+# Extra yield (percentage points) that risky companies pay over safe bonds. It widens when
+# lenders get nervous.
+direction = "higher_is_worse"
+watch = 4.5
+danger = 6.5
+
+[risk.thresholds.hy_spread_change_20d]
+# How much that spread widened over the last 20 published days (percentage points).
+direction = "higher_is_worse"
+watch = 0.75
+danger = 1.5
+
+[risk.thresholds.yield_2y]
+# Yield on 2-year US government bonds (percent). High means money is expensive.
+direction = "higher_is_worse"
+watch = 4.5
+danger = 5.5
+
+[risk.thresholds.yield_curve_10y_2y]
+# 10-year yield minus 2-year yield (percentage points). Below zero is an "inverted" curve.
+direction = "lower_is_worse"
+watch = 0.25
+danger = 0.0
+
+[risk.thresholds.jobless_claims]
+# 4-week average of new US unemployment claims per week.
+direction = "higher_is_worse"
+watch = 250000
+danger = 300000
+
+[risk.thresholds.fed_balance_sheet]
+# Change in the Federal Reserve's balance sheet over 13 weeks (percent). Shrinking drains cash
+# from markets.
+direction = "lower_is_worse"
+watch = -2.0
+danger = -5.0
