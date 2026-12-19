@@ -94,6 +94,8 @@ def test_secrets_come_from_environment_and_are_not_in_repr() -> None:
     [
         "[connectors]\nstooq_max_requests_per_minute = 0\n",
         "[connectors]\nnbp_max_requests_per_minute = 0\n",
+        "[connectors]\nfred_max_requests_per_minute = 0\n",
+        "[connectors]\nfred_max_requests_per_minute = 121\n",
         "[fx]\nbackfill_days = 0\n",
         "[fx]\nstale_after_days = 0\n",
         "[fx]\nstale_after_days = 90\n",
@@ -116,6 +118,8 @@ def test_connector_defaults() -> None:
 def test_fx_defaults() -> None:
     s = load_settings(None)
     assert s.connectors.nbp_max_requests_per_minute == 20
+    assert s.connectors.fred_max_requests_per_minute == 60
+    assert s.schedule.fred_check_time == "09:00"
     assert s.fx.backfill_days == 90
     assert s.fx.stale_after_days == 5
 

@@ -2,7 +2,8 @@
 
 Each collector has a scheduled time every business day: end-of-day prices a little after an
 exchange closes (in that exchange's own time zone, so daylight saving is followed), and the
-official exchange rates after the National Bank of Poland has published. A collector is due
+official exchange rates after the National Bank of Poland has published, and the economy and
+credit figures from FRED on the morning of the American business day. A collector is due
 when its latest scheduled time has passed and no run has finished everything since then.
 If a run ended with a problem it is tried again after a pause, up to a few attempts; the next
 scheduled time starts fresh. A machine that was switched off simply runs the latest missed
@@ -24,9 +25,12 @@ from bearproof.settings import ScheduleSettings
 from bearproof.tickers import get_exchange
 
 FX_COLLECTOR = "fx"
+FRED_COLLECTOR = "fred"
 PRICES_PREFIX = "prices:"
 # The National Bank of Poland publishes in Warsaw time, whatever zone the owner uses.
 NBP_TIMEZONE = "Europe/Warsaw"
+# FRED series follow the American business day.
+FRED_TIMEZONE = "America/New_York"
 _MAX_LOOKBACK_DAYS = 8
 
 
@@ -87,11 +91,15 @@ def due_collectors(
     store: RunStatusStore,
     now: datetime,
     exchanges: Iterable[str],
+    *,
+    fred: bool = False,
 ) -> list[DueItem]:
     """Collectors whose scheduled time has passed without a good run.
 
     ``exchanges`` are the exchanges the owner has holdings on; others are not fetched.
-    Prices come first (sorted by exchange), then the exchange rates.
+    ``fred`` says whether the economy and credit check applies (there is a key and the profile
+    expects at least one FRED indicator). Prices come first (sorted by exchange), then the
+    exchange rates, then FRED.
     """
     retry_after = timedelta(minutes=schedule.retry_after_minutes)
     delay = timedelta(minutes=schedule.prices_after_close_minutes)
@@ -104,6 +112,11 @@ def due_collectors(
         now, ZoneInfo(NBP_TIMEZONE), parse_clock(schedule.fx_check_time), timedelta(0)
     )
     candidates.append(DueItem(FX_COLLECTOR, fx_slot))
+    if fred:
+        fred_slot = latest_slot(
+            now, ZoneInfo(FRED_TIMEZONE), parse_clock(schedule.fred_check_time), timedelta(0)
+        )
+        candidates.append(DueItem(FRED_COLLECTOR, fred_slot))
     return [
         item
         for item in candidates

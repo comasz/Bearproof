@@ -69,6 +69,7 @@ class ConnectorSettings:
     finnhub_max_requests_per_minute: int
     stooq_max_requests_per_minute: int
     nbp_max_requests_per_minute: int
+    fred_max_requests_per_minute: int
     request_timeout_seconds: float
     max_retries: int
     retry_backoff_seconds: float
@@ -85,6 +86,7 @@ class FxSettings:
 class ScheduleSettings:
     prices_after_close_minutes: int
     fx_check_time: str
+    fred_check_time: str
     retry_after_minutes: int
     max_attempts: int
 
@@ -315,6 +317,11 @@ def _validate(settings: Settings) -> None:
         raise SettingsError("Setting 'connectors.stooq_max_requests_per_minute' must be 1 or more.")
     if c.nbp_max_requests_per_minute < 1:
         raise SettingsError("Setting 'connectors.nbp_max_requests_per_minute' must be 1 or more.")
+    if not 1 <= c.fred_max_requests_per_minute <= 120:
+        raise SettingsError(
+            "Setting 'connectors.fred_max_requests_per_minute' must be between 1 and 120 "
+            "(the FRED limit)."
+        )
     if not 1 <= settings.fx.backfill_days <= 3660:
         raise SettingsError("Setting 'fx.backfill_days' must be between 1 and 3660.")
     if not 1 <= settings.fx.stale_after_days <= 60:
@@ -335,6 +342,7 @@ def _validate(settings: Settings) -> None:
     if not 0 <= sc.prices_after_close_minutes <= 720:
         raise SettingsError("Setting 'schedule.prices_after_close_minutes' must be 0 to 720.")
     _check_clock("schedule", "fx_check_time", sc.fx_check_time)
+    _check_clock("schedule", "fred_check_time", sc.fred_check_time)
     if not 1 <= sc.retry_after_minutes <= 1440:
         raise SettingsError("Setting 'schedule.retry_after_minutes' must be between 1 and 1440.")
     if not 1 <= sc.max_attempts <= 10:
