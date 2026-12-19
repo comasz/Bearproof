@@ -1,8 +1,9 @@
 """Run every collector once and print a plain-language report (the ``fetch-data`` task).
 
 This module is the wiring: it reads the settings and keys, builds a rate-limited HTTP
-client for each provider, then refreshes prices for the holdings and the official
-exchange rates. The services it calls already keep the last good value when a fetch
+client for each provider, then refreshes prices for the holdings, the official exchange
+rates and the economy and credit indicators from FRED (the ones the owner's indicator
+profile expects). The services it calls already keep the last good value when a fetch
 fails, so a failing provider never blanks anything; here the outcome is written out so
 the owner can read it. Keys are only handed to the connectors and never printed.
 
@@ -28,6 +29,9 @@ from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bearproof.asof import format_as_of
+from bearproof.connectors.fred import FredClient
+from bearproof.connectors.fred_indicators import FRED_INDICATORS
+from bearproof.connectors.fred_service import FredReport, FredService
 from bearproof.connectors.fx import NbpClient
 from bearproof.connectors.fx_service import FxReport, FxService
 from bearproof.connectors.http import (
@@ -43,9 +47,12 @@ from bearproof.connectors.prices import US_EXCHANGES, FinnhubClient, PriceProvid
 from bearproof.db import DatabaseError, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
+from bearproof.db.readings import ReadingStore
 from bearproof.db.status import CollectorRun, Outcome, RunStatusStore
 from bearproof.messages import Message, missing_key
+from bearproof.risk.profile import Profile, ProfileError, RiskSetup, apply_profile, load_profile
 from bearproof.schedule import (
+    FRED_COLLECTOR,
     FX_COLLECTOR,
     PRICES_PREFIX,
     due_collectors,
@@ -56,6 +63,10 @@ from bearproof.settings import Secrets, Settings, SettingsError, load_secrets, l
 from bearproof.tickers import EXCHANGES, Listing
 
 FINNHUB_KEY_NAME = "BEARPROOF_FINNHUB_API_KEY"
+FRED_KEY_NAME = "BEARPROOF_FRED_API_KEY"
+
+# Reads the owner's private indicator profile (``None`` when there is none).
+ProfileLoader = Callable[[], Profile | None]
 
 
 @dataclass(frozen=True)
@@ -65,6 +76,7 @@ class FetchReport:
     holdings_count: int
     prices: RefreshReport | None = None
     fx: FxReport | None = None
+    fred: FredReport | None = None
     # Setup notes and unexpected failures that belong to no single holding.
     notes: tuple[Message, ...] = ()
     # True when a step crashed for a reason we did not anticipate.
@@ -73,6 +85,7 @@ class FetchReport:
     # False when a scheduled run had no reason to touch that part.
     ran_prices: bool = True
     ran_fx: bool = True
+    ran_fred: bool = False
 
     def text(self) -> str:
         lines: list[str] = []
@@ -80,6 +93,8 @@ class FetchReport:
             lines += self._price_lines()
         if self.ran_fx:
             lines += ([""] if lines else []) + self._fx_lines()
+        if self.ran_fred:
+            lines += ([""] if lines else []) + self._fred_lines()
         for note in self.notes:
             lines += ["", note.text()]
         return "\n".join(lines).strip() + "\n"
@@ -130,6 +145,27 @@ class FetchReport:
             lines.append("  " + fx.problem.text())
         return lines
 
+    def _fred_lines(self) -> list[str]:
+        lines = ["Economy and credit"]
+        fred = self.fred
+        if fred is None:
+            lines.append("  Not updated this time (see below).")
+            return lines
+        lines.append(f"  {fred.updated} of {len(fred.results)} indicators are up to date.")
+        for r in fred.results:
+            if r.problem is None:
+                continue
+            what = r.problem.what
+            if fred.provider_problem:
+                what = what.replace(fred.provider_problem, "")
+            sentence = " ".join(f"{what} {r.problem.effect}".split())
+            if r.problem.next_step.startswith("Add a [risk."):
+                sentence += f" What to do: {r.problem.next_step}"
+            lines.append(f"  {sentence}")
+        if fred.provider_problem:
+            lines.append(f"  FRED: {fred.provider_problem}")
+        return lines
+
 
 def _day(day: date) -> str:
     return f"{day.day} {day:%b %Y}"
@@ -168,6 +204,14 @@ def _unexpected(step: str, exc: Exception) -> Message:
     )
 
 
+def _profile_problem(exc: ProfileError) -> Message:
+    return Message(
+        str(exc),
+        "Economy and credit figures were not updated this time.",
+        "Fix the indicator profile file named above, then run the check again.",
+    )
+
+
 def _price_outcome(results: Sequence[PriceResult]) -> tuple[Outcome, str]:
     fresh = sum(1 for r in results if r.problem is None)
     outcome: Outcome = "ok" if fresh == len(results) else "problem"
@@ -182,6 +226,20 @@ def _fx_outcome(fx: FxReport) -> tuple[Outcome, str]:
     return "ok", f"Official rates of {_day(fx.latest)} are the newest saved."
 
 
+def _fred_outcome(fred: FredReport) -> tuple[Outcome, str]:
+    outcome: Outcome = "ok" if fred.updated == len(fred.results) else "problem"
+    return outcome, f"{fred.updated} of {len(fred.results)} indicators are up to date."
+
+
+def risk_setup(settings: Settings, profile: ProfileLoader) -> RiskSetup:
+    """The settings with the owner's private profile applied (raises ``ProfileError``)."""
+    return apply_profile(settings.risk, profile())
+
+
+def has_fred_indicators(setup: RiskSetup) -> bool:
+    return any(name in FRED_INDICATORS for name in setup.expected)
+
+
 def run_fetch(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -191,11 +249,14 @@ def run_fetch(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Sleeper,
     only: Collection[str] | None = None,
+    profile: ProfileLoader = load_profile,
 ) -> FetchReport:
-    """Refresh prices for the holdings, then the exchange rates. Writes to ``conn``.
+    """Refresh prices for the holdings, then the exchange rates and the FRED indicators.
 
-    ``only`` names the collectors to run (``"fx"`` and ``"prices:<exchange>"``); the default
-    runs everything. Each collector that runs leaves a record in the run history.
+    Writes to ``conn``. ``only`` names the collectors to run (``"fx"``, ``"fred"`` and
+    ``"prices:<exchange>"``); the default runs everything. ``profile`` reads the owner's
+    private indicator profile, which decides which FRED indicators are wanted. Each collector
+    that runs leaves a record in the run history.
     """
     timezone = settings.general.timezone
     try:
@@ -280,13 +341,68 @@ def run_fetch(
             fx_outcome, fx_summary = _fx_outcome(fx)
         status.record(CollectorRun(FX_COLLECTOR, started, clock(), fx_outcome, fx_summary))
 
+    fred: FredReport | None = None
+    run_fred = only is None or FRED_COLLECTOR in only
+    if run_fred:
+        started = clock()
+        fred_outcome: Outcome = "failed"
+        fred_summary = "The economy and credit update stopped because of an unexpected problem."
+        try:
+            setup = risk_setup(settings, profile)
+        except ProfileError as exc:
+            notes.append(_profile_problem(exc))
+            failed = True
+            fred_summary = "The indicator profile could not be used."
+        else:
+            if not has_fred_indicators(setup):
+                run_fred = False  # the profile expects nothing from FRED
+            elif not secrets.fred_api_key:
+                notes.append(missing_key(FRED_KEY_NAME))
+                fred_outcome, fred_summary = "problem", "The FRED key is not set."
+            else:
+                try:
+                    fred = FredService(
+                        FredClient(
+                            build_http(
+                                transport,
+                                settings,
+                                settings.connectors.fred_max_requests_per_minute,
+                                sleep,
+                            ),
+                            secrets.fred_api_key,
+                            prices_store.save_raw,
+                        ),
+                        ReadingStore(conn),
+                        clock,
+                    ).refresh(setup.expected, setup.risk.thresholds)
+                except Exception as exc:
+                    notes.append(_unexpected("The economy and credit update", exc))
+                    failed = True
+                else:
+                    fred_outcome, fred_summary = _fred_outcome(fred)
+        if run_fred:
+            status.record(
+                CollectorRun(FRED_COLLECTOR, started, clock(), fred_outcome, fred_summary)
+            )
+
     return FetchReport(
-        len(listings), prices, fx, tuple(notes), failed, tuple(skipped), run_prices, run_fx
+        len(listings),
+        prices,
+        fx,
+        fred,
+        tuple(notes),
+        failed,
+        tuple(skipped),
+        run_prices,
+        run_fx,
+        run_fred,
     )
 
 
 def _collector_name(collector: str) -> str:
     exchange = exchange_of(collector)
+    if collector == FRED_COLLECTOR:
+        return "Economy and credit"
     return "Exchange rates" if exchange is None else f"Prices ({exchange})"
 
 
@@ -314,12 +430,25 @@ def run_due(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Sleeper,
+    profile: ProfileLoader = load_profile,
 ) -> tuple[FetchReport | None, str]:
-    """Run only what is due. Returns the report (``None`` if nothing was due) and the text."""
+    """Run only what is due. Returns the report (``None`` if nothing was due) and the text.
+
+    The FRED check is scheduled only when a key is set and the profile expects a FRED
+    indicator; a profile that cannot be read still schedules it, so the problem is reported.
+    """
     now = clock()
     listings, _ = listings_from_holdings(conn)
+    try:
+        fred_wanted = has_fred_indicators(risk_setup(settings, profile))
+    except ProfileError:
+        fred_wanted = True
     due = due_collectors(
-        settings.schedule, RunStatusStore(conn), now, {x.exchange for x in listings}
+        settings.schedule,
+        RunStatusStore(conn),
+        now,
+        {x.exchange for x in listings},
+        fred=fred_wanted and bool(secrets.fred_api_key),
     )
     if not due:
         lines = ["Nothing is due right now."]
@@ -335,13 +464,14 @@ def run_due(
         clock=clock,
         sleep=sleep,
         only={item.collector for item in due},
+        profile=profile,
     )
     return report, report.text()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="fetch-data", description="Fetch prices and exchange rates once."
+        prog="fetch-data", description="Fetch prices, exchange rates and economy indicators once."
     )
     parser.add_argument(
         "--if-due",

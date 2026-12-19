@@ -5,12 +5,15 @@ from decimal import Decimal
 
 import pytest
 
+from bearproof.connectors.fred_indicators import FRED_INDICATORS
 from bearproof.connectors.http import ConnectorError, Response
 from bearproof.db import Holding, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
+from bearproof.db.readings import ReadingStore
 from bearproof.db.status import RunStatusStore
 from bearproof.fetch_data import listings_from_holdings, run_due, run_fetch
+from bearproof.risk.profile import Profile, ProfileError, parse_profile
 from bearproof.settings import Secrets, load_settings
 from tests.fakes import FakeClock, FakeTransport, ok
 
@@ -33,12 +36,38 @@ NBP_BODY = json.dumps(
 )
 
 
+FRED_KEY = "dummy-fred-value"
+
+
+def fred_body(newest: str = "3.50") -> str:
+    """Twenty-five made-up daily figures, newest first, the newest being ``newest``."""
+    rows = [
+        {"date": f"2026-12-{7 - i:02d}" if i < 7 else f"2026-11-{37 - i:02d}", "value": "3.00"}
+        for i in range(25)
+    ]
+    rows[0]["value"] = newest
+    return json.dumps({"observations": rows})
+
+
+def profile_with(*kept: str):
+    """A profile that leaves only the named FRED indicators (none by default)."""
+    gone = sorted(set(FRED_INDICATORS) - set(kept))
+    text = "remove_indicators = [" + ", ".join(f'"{name}"' for name in gone) + "]"
+    return lambda: parse_profile(text, "a test profile")
+
+
+WITHOUT_FRED = profile_with()
+
+
 def router(
     *,
     finnhub: Response | ConnectorError | None = None,
     stooq: Response | ConnectorError | None = None,
+    fred: Response | ConnectorError | None = None,
 ):
     def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "stlouisfed" in url:
+            return fred or ok(fred_body())
         if "finnhub" in url:
             return finnhub or ok(FINNHUB_BODY)
         if "stooq" in url:
@@ -68,6 +97,7 @@ def run(conn, transport: FakeTransport, key: str = KEY):
         transport,
         clock=lambda: NOW,
         sleep=fake.sleep,
+        profile=WITHOUT_FRED,
     )
 
 
@@ -253,6 +283,7 @@ def test_only_the_named_collectors_run() -> None:
         clock=lambda: NOW,
         sleep=FakeClock().sleep,
         only={"prices:GPW"},
+        profile=WITHOUT_FRED,
     )
     assert [c.url for c in transport.calls if "finnhub" in c.url or "nbp" in c.url] == []
     assert outcomes(conn) == {"prices:GPW": "ok"}
@@ -262,14 +293,21 @@ def test_only_the_named_collectors_run() -> None:
     assert not report.ran_fx
 
 
-def due(conn, transport: FakeTransport, now: datetime):
+def due(
+    conn,
+    transport: FakeTransport,
+    now: datetime,
+    secrets: Secrets | None = None,
+    profile=WITHOUT_FRED,
+):
     return run_due(
         conn,
         load_settings(),
-        Secrets(finnhub_api_key=KEY),
+        secrets or Secrets(finnhub_api_key=KEY),
         transport,
         clock=lambda: now,
         sleep=FakeClock().sleep,
+        profile=profile,
     )
 
 
@@ -315,3 +353,215 @@ def test_due_run_with_nothing_recorded_and_no_holdings_only_needs_the_rates() ->
     assert report is not None and not report.ran_prices
     assert text.startswith("Exchange rates")
     assert outcomes(conn) == {"fx": "ok"}
+
+
+# --- economy and credit indicators (FRED) ---
+
+
+def run_fred(
+    conn,
+    transport: FakeTransport,
+    profile=None,
+    fred_key: str = FRED_KEY,
+    only=None,
+    settings=None,
+):
+    return run_fetch(
+        conn,
+        settings or load_settings(),
+        Secrets(finnhub_api_key=KEY, fred_api_key=fred_key),
+        transport,
+        clock=lambda: NOW,
+        sleep=FakeClock().sleep,
+        only=only,
+        profile=profile or profile_with("yield_2y", "yield_curve_10y_2y"),
+    )
+
+
+def test_fred_indicators_are_fetched_stored_and_reported() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report = run_fred(conn, transport)
+    text = report.text()
+    assert "Economy and credit\n  2 of 2 indicators are up to date." in text
+    assert sorted(c.params["series_id"] for c in transport.calls if "stlouisfed" in c.url) == [
+        "DGS2",
+        "T10Y2Y",
+    ]
+    reading = ReadingStore(conn).latest("yield_2y")
+    assert reading is not None and reading.value == Decimal("3.50")
+    run_record = RunStatusStore(conn).last_run("fred")
+    assert run_record and run_record.outcome == "ok"
+    assert run_record.summary == "2 of 2 indicators are up to date."
+    assert not report.failed
+
+
+def test_the_fred_key_is_never_saved_or_shown() -> None:
+    conn = setup()
+    report = run_fred(conn, FakeTransport(router=router()))
+    assert FRED_KEY not in report.text()
+    assert FRED_KEY not in "\n".join(conn.iterdump())
+    assert FRED_KEY not in repr(Secrets(fred_api_key=FRED_KEY))
+
+
+def test_a_missing_fred_key_is_explained_and_nothing_is_requested() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report = run_fred(conn, transport, fred_key="")
+    text = report.text()
+    assert not [c for c in transport.calls if "stlouisfed" in c.url]
+    assert "BEARPROOF_FRED_API_KEY" in text
+    assert "Economy and credit\n  Not updated this time (see below)." in text
+    run_record = RunStatusStore(conn).last_run("fred")
+    assert run_record and run_record.outcome == "problem"
+    assert run_record.summary == "The FRED key is not set."
+
+
+def test_one_failing_series_does_not_stop_the_others() -> None:
+    conn = setup()
+
+    def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if params.get("series_id") == "T10Y2Y":
+            return ConnectorError("The data provider could not be reached.")
+        return router()(url, params)
+
+    report = run_fred(conn, FakeTransport(router=route))
+    text = report.text()
+    assert "1 of 2 indicators are up to date." in text
+    assert "The yield curve (10-year minus 2-year) could not be updated." in text
+    assert ReadingStore(conn).latest("yield_2y") is not None
+    assert ReadingStore(conn).latest("yield_curve_10y_2y") is None
+    run_record = RunStatusStore(conn).last_run("fred")
+    assert run_record and run_record.outcome == "problem"
+
+
+def test_a_rejected_key_is_reported_once() -> None:
+    conn = setup()
+    rejected = ConnectorError("FRED did not accept the key.", systemic=True)
+    transport = FakeTransport(router=router(fred=rejected))
+    report = run_fred(conn, transport)
+    text = report.text()
+    assert text.count("FRED did not accept the key.") == 1
+    assert "0 of 2 indicators are up to date." in text
+    assert len([c for c in transport.calls if "stlouisfed" in c.url]) == 1
+
+
+def test_fred_requests_follow_the_request_limit_setting(monkeypatch) -> None:
+    from dataclasses import replace
+
+    import bearproof.fetch_data as module
+
+    limits: list[tuple[int, float]] = []
+
+    class SpyLimiter:
+        def __init__(self, max_requests: int, period: float = 60.0, **_: object) -> None:
+            limits.append((max_requests, period))
+
+        def acquire(self) -> None:
+            pass
+
+    monkeypatch.setattr(module, "RateLimiter", SpyLimiter)
+    settings = load_settings()
+    slow = replace(
+        settings, connectors=replace(settings.connectors, fred_max_requests_per_minute=7)
+    )
+    run_fred(
+        setup(),
+        FakeTransport(router=router()),
+        only={"fred"},
+        settings=slow,
+    )
+    assert limits == [(7, 60.0)]
+
+
+def test_an_unusable_profile_is_explained_and_the_rest_still_runs() -> None:
+    conn = setup(ABC)
+
+    def broken() -> Profile | None:
+        raise ProfileError("The profile 'profile.toml' could not be read: bad line.")
+
+    report = run_fred(conn, FakeTransport(router=router()), profile=broken)
+    text = report.text()
+    assert report.failed
+    assert "The profile 'profile.toml' could not be read: bad line." in text
+    assert PriceStore(conn).latest("ABC", "NASDAQ") is not None
+    assert FxStore(conn).count() == 1
+    run_record = RunStatusStore(conn).last_run("fred")
+    assert run_record and run_record.outcome == "failed"
+
+
+def test_a_profile_without_fred_indicators_skips_the_step_quietly() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report = run_fred(conn, transport, profile=WITHOUT_FRED)
+    assert not [c for c in transport.calls if "stlouisfed" in c.url]
+    assert "Economy and credit" not in report.text()
+    assert RunStatusStore(conn).last_run("fred") is None
+    assert not report.ran_fred
+
+
+def test_a_crash_in_the_fred_step_is_recorded_and_never_shows_details() -> None:
+    conn = setup()
+
+    def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "stlouisfed" in url:
+            raise RuntimeError("boom")
+        return router()(url, params)
+
+    report = run_fred(conn, FakeTransport(router=route))
+    text = report.text()
+    assert report.failed
+    assert "The economy and credit update stopped because of an unexpected problem" in text
+    assert "boom" not in text
+    run_record = RunStatusStore(conn).last_run("fred")
+    assert run_record and run_record.outcome == "failed" and "boom" not in run_record.summary
+    assert FxStore(conn).count() == 1
+
+
+def test_only_fred_runs_when_only_fred_is_named() -> None:
+    conn = setup(ABC)
+    transport = FakeTransport(router=router())
+    report = run_fred(conn, transport, only={"fred"})
+    assert [c for c in transport.calls if "finnhub" in c.url or "nbp" in c.url] == []
+    assert report.text().startswith("Economy and credit")
+    assert not report.ran_prices and not report.ran_fx
+
+
+def test_due_run_includes_fred_once_a_key_is_set() -> None:
+    conn = setup()
+    secrets = Secrets(fred_api_key=FRED_KEY)
+    profile = profile_with("yield_2y")
+    report, text = due(conn, FakeTransport(router=router()), NOW, secrets, profile)
+    assert report is not None and report.ran_fred
+    assert "1 of 1 indicators are up to date." in text
+    assert outcomes(conn) == {"fred": "ok", "fx": "ok"}
+
+    again = FakeTransport(router=router())
+    report, text = due(conn, again, NOW + timedelta(minutes=10), secrets, profile)
+    assert report is None and again.calls == []
+    assert "Economy and credit: all updated" in text
+
+
+def test_due_run_leaves_fred_alone_without_a_key_or_without_fred_indicators() -> None:
+    profile = profile_with("yield_2y")
+    conn = setup()
+    report, _ = due(conn, FakeTransport(router=router()), NOW, Secrets(), profile)
+    assert report is not None and not report.ran_fred
+    assert "fred" not in outcomes(conn)
+
+    conn = setup()
+    secrets = Secrets(fred_api_key=FRED_KEY)
+    report, _ = due(conn, FakeTransport(router=router()), NOW, secrets, WITHOUT_FRED)
+    assert report is not None and not report.ran_fred
+    assert "fred" not in outcomes(conn)
+
+
+def test_due_run_with_an_unusable_profile_still_reports_the_problem() -> None:
+    conn = setup()
+
+    def broken() -> Profile | None:
+        raise ProfileError("The profile file 'x.toml' was not found.")
+
+    report, text = due(conn, FakeTransport(router=router()), NOW, Secrets(fred_api_key="k"), broken)
+    assert report is not None and report.failed
+    assert "The profile file 'x.toml' was not found." in text
