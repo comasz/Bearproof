@@ -53,7 +53,7 @@ tasks:
       - "{{.PY}} -m scripts.check_data"
 
   fetch-data:
-    desc: Run every collector once (prices, exchange rates), writing to the local database
+    desc: Run every collector once (prices, exchange rates, economy indicators), writing to the local database
     cmds:
       - "{{.PY}} -m bearproof.fetch_data"
 
