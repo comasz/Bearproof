@@ -113,6 +113,47 @@ def test_exchange_rates_wait_for_the_check_time() -> None:
     assert due_collectors(SCHEDULE, s, utc(2026, 12, 8, 11, 30), []) == []
 
 
+def test_fred_is_only_scheduled_when_asked_for() -> None:
+    now = utc(2026, 12, 8, 20, 0)
+    assert "fred" not in names(due_collectors(SCHEDULE, store(), now, []))
+    assert names(due_collectors(SCHEDULE, store(), now, [], fred=True)) == ["fx", "fred"]
+
+
+def test_fred_waits_for_the_new_york_morning() -> None:
+    s = store()
+    record(s, "fred", utc(2026, 12, 7, 14, 5))
+    record(s, "fx", utc(2026, 12, 8, 12, 5))
+    # 14:30 UTC = 09:30 New York in December, after the 09:00 check time -> due
+    assert names(due_collectors(SCHEDULE, s, utc(2026, 12, 8, 14, 30), [], fred=True)) == ["fred"]
+    # 13:30 UTC = 08:30 New York, before it -> yesterday's good run counts
+    assert due_collectors(SCHEDULE, s, utc(2026, 12, 8, 13, 30), [], fred=True) == []
+
+
+def test_fred_follows_summer_time_and_skips_weekends() -> None:
+    s = store()
+    record(s, "fx", utc(2026, 7, 10, 12, 5))
+    # In July New York is UTC-4: 09:00 is 13:00 UTC, so 12:30 UTC is still before it.
+    assert due_collectors(SCHEDULE, s, utc(2026, 7, 10, 12, 30), [], fred=True) != []
+    record(s, "fred", utc(2026, 7, 9, 13, 10))
+    assert due_collectors(SCHEDULE, s, utc(2026, 7, 10, 12, 30), [], fred=True) == []
+    assert names(due_collectors(SCHEDULE, s, utc(2026, 7, 10, 13, 30), [], fred=True)) == ["fred"]
+    # Saturday and Sunday ask for nothing new after Friday's good run.
+    record(s, "fred", utc(2026, 7, 10, 13, 40))
+    assert due_collectors(SCHEDULE, s, utc(2026, 7, 12, 15, 0), [], fred=True) == []
+
+
+def test_a_failed_fred_run_is_retried_then_given_up_until_the_next_morning() -> None:
+    s = store()
+    record(s, "fx", utc(2026, 12, 8, 12, 5))
+    for minute in (5, 10, 20):  # three attempts after the 14:00 UTC slot
+        record(s, "fred", utc(2026, 12, 8, 14, minute), "failed")
+    assert due_collectors(SCHEDULE, s, utc(2026, 12, 8, 23, 0), [], fred=True) == []
+    assert names(due_collectors(SCHEDULE, s, utc(2026, 12, 9, 14, 30), [], fred=True)) == [
+        "fx",
+        "fred",
+    ]
+
+
 def test_a_good_run_after_the_slot_means_not_due() -> None:
     s = store()
     record(s, "prices:GPW", utc(2026, 12, 8, 16, 31))
@@ -180,6 +221,7 @@ def test_collector_names_round_trip() -> None:
     [
         ("prices_after_close_minutes = -1", "schedule.prices_after_close_minutes"),
         ('fx_check_time = "9:00"', "schedule.fx_check_time"),
+        ('fred_check_time = "25:00"', "schedule.fred_check_time"),
         ("retry_after_minutes = 0", "schedule.retry_after_minutes"),
         ("max_attempts = 0", "schedule.max_attempts"),
     ],

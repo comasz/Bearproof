@@ -49,6 +49,8 @@ finnhub_max_requests_per_minute = 60
 stooq_max_requests_per_minute = 20
 # Requests per minute for the National Bank of Poland exchange-rate service.
 nbp_max_requests_per_minute = 20
+# Requests per minute for FRED. FRED's own limit is 120; stay well under it.
+fred_max_requests_per_minute = 60
 # Seconds to wait for a data provider before giving up on one request.
 request_timeout_seconds = 15.0
 # How many times a failed request is retried (rate-limit and server errors only).
@@ -71,6 +73,10 @@ prices_after_close_minutes = 30
 # The National Bank of Poland publishes its rates around midday on Polish business days.
 # This is the time of day (Warsaw time, 24-hour clock) when the check starts.
 fx_check_time = "13:00"
+# FRED publishes its daily series with up to a one-day lag, mostly in the morning of the next
+# business day. This is the time of day (New York time, 24-hour clock) when the economy and
+# credit check starts.
+fred_check_time = "09:00"
 # When a scheduled run finishes with a problem, try again after this many minutes ...
 retry_after_minutes = 60
 # ... but make at most this many attempts for one scheduled time. The next scheduled
