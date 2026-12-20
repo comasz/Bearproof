@@ -170,7 +170,7 @@ def test_user_file_adds_levels_for_a_new_indicator(tmp_path: Path) -> None:
 )
 def test_bad_threshold_sections_are_explained(tmp_path: Path, body: str, words: str) -> None:
     with pytest.raises(SettingsError, match=words):
-        load_settings(write(tmp_path, "[risk.thresholds.vix_level]\n" + body))
+        load_settings(write(tmp_path, "[risk.thresholds.abc_level]\n" + body))
 
 
 def test_threshold_name_must_be_a_plain_identifier(tmp_path: Path) -> None:

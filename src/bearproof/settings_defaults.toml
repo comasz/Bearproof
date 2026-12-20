@@ -202,3 +202,20 @@ danger = 300000
 direction = "lower_is_worse"
 watch = -2.0
 danger = -5.0
+
+# --- from Cboe ---
+
+[risk.thresholds.vix_level]
+# The VIX, the market's "fear gauge": how much movement traders expect in the S&P 500 over
+# the next 30 days. Around 12 to 18 is calm; it jumps in sell-offs.
+direction = "higher_is_worse"
+watch = 20.0
+danger = 30.0
+
+[risk.thresholds.vix_vs_vix3m]
+# The VIX divided by the 3-month VIX. Normally below 1 (little fear now, more worry priced
+# further out). Near or above 1 means the next few days are feared more than the next three
+# months, which happens in sell-offs.
+direction = "higher_is_worse"
+watch = 0.95
+danger = 1.05
