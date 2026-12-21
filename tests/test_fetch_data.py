@@ -5,13 +5,14 @@ from decimal import Decimal
 
 import pytest
 
+from bearproof.connectors.cboe_indicators import CBOE_INDICATORS
 from bearproof.connectors.fred_indicators import FRED_INDICATORS
 from bearproof.connectors.http import ConnectorError, Response
 from bearproof.db import Holding, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
-from bearproof.db.status import RunStatusStore
+from bearproof.db.status import CollectorRun, RunStatusStore
 from bearproof.fetch_data import listings_from_holdings, run_due, run_fetch
 from bearproof.risk.profile import Profile, ProfileError, parse_profile
 from bearproof.settings import Secrets, load_settings
@@ -50,8 +51,8 @@ def fred_body(newest: str = "3.50") -> str:
 
 
 def profile_with(*kept: str):
-    """A profile that leaves only the named FRED indicators (none by default)."""
-    gone = sorted(set(FRED_INDICATORS) - set(kept))
+    """A profile that leaves only the named FRED and Cboe indicators (none by default)."""
+    gone = sorted((set(FRED_INDICATORS) | set(CBOE_INDICATORS)) - set(kept))
     text = "remove_indicators = [" + ", ".join(f'"{name}"' for name in gone) + "]"
     return lambda: parse_profile(text, "a test profile")
 
@@ -59,13 +60,26 @@ def profile_with(*kept: str):
 WITHOUT_FRED = profile_with()
 
 
+def cboe_file(*closes: str) -> str:
+    """A tiny Cboe-style file with made-up closes, oldest first, on consecutive days."""
+    rows = [f"12/{i + 1:02d}/2026,0,0,0,{close}" for i, close in enumerate(closes)]
+    return "\n".join(["DATE,OPEN,HIGH,LOW,CLOSE", *rows]) + "\n"
+
+
+VIX_FILE = cboe_file("18.0", "19.0", "21.5")
+VIX3M_FILE = cboe_file("20.0", "20.5", "21.0")
+
+
 def router(
     *,
     finnhub: Response | ConnectorError | None = None,
     stooq: Response | ConnectorError | None = None,
     fred: Response | ConnectorError | None = None,
+    cboe: Response | ConnectorError | None = None,
 ):
     def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "cboe" in url:
+            return cboe or ok(VIX3M_FILE if "VIX3M" in url else VIX_FILE)
         if "stlouisfed" in url:
             return fred or ok(fred_body())
         if "finnhub" in url:
@@ -565,3 +579,227 @@ def test_due_run_with_an_unusable_profile_still_reports_the_problem() -> None:
     report, text = due(conn, FakeTransport(router=router()), NOW, Secrets(fred_api_key="k"), broken)
     assert report is not None and report.failed
     assert "The profile file 'x.toml' was not found." in text
+
+
+# --- volatility indicators (Cboe) ---
+
+
+def run_cboe(
+    conn,
+    transport: FakeTransport,
+    profile=None,
+    only=None,
+    settings=None,
+    secrets: Secrets | None = None,
+):
+    return run_fetch(
+        conn,
+        settings or load_settings(),
+        secrets or Secrets(finnhub_api_key=KEY),
+        transport,
+        clock=lambda: NOW,
+        sleep=FakeClock().sleep,
+        only=only,
+        profile=profile or profile_with("vix_level", "vix_vs_vix3m"),
+    )
+
+
+def cboe_calls(transport: FakeTransport) -> list[str]:
+    return sorted(c.url.rsplit("/", 1)[1] for c in transport.calls if "cboe" in c.url)
+
+
+def test_cboe_indicators_are_fetched_stored_and_reported_without_a_key() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report = run_cboe(conn, transport)
+    assert "Volatility\n  2 of 2 indicators are up to date." in report.text()
+    assert cboe_calls(transport) == ["VIX3M_History.csv", "VIX_History.csv"]
+    reading = ReadingStore(conn).latest("vix_level")
+    assert reading is not None and reading.value == Decimal("21.5")
+    run_record = RunStatusStore(conn).last_run("cboe")
+    assert run_record and run_record.outcome == "ok"
+    assert run_record.summary == "2 of 2 indicators are up to date."
+    assert not report.failed and report.ran_cboe
+
+
+def test_only_the_files_the_profile_needs_are_requested() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report = run_cboe(conn, transport, profile=profile_with("vix_level"))
+    assert cboe_calls(transport) == ["VIX_History.csv"]
+    assert "1 of 1 indicators are up to date." in report.text()
+
+
+def test_one_missing_file_does_not_stop_the_other_indicator() -> None:
+    conn = setup()
+
+    def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "VIX3M" in url:
+            return ConnectorError("The data provider could not be reached.")
+        return router()(url, params)
+
+    report = run_cboe(conn, FakeTransport(router=route))
+    text = report.text()
+    assert "1 of 2 indicators are up to date." in text
+    assert "The VIX compared with the 3-month VIX could not be updated." in text
+    assert ReadingStore(conn).latest("vix_level") is not None
+    assert ReadingStore(conn).latest("vix_vs_vix3m") is None
+    run_record = RunStatusStore(conn).last_run("cboe")
+    assert run_record and run_record.outcome == "problem"
+
+
+def test_a_block_is_reported_once_and_stops_further_requests() -> None:
+    conn = setup()
+    blocked = ConnectorError("Cboe is not letting automated downloads through right now.")
+    blocked = ConnectorError(blocked.plain, systemic=True)
+    transport = FakeTransport(router=router(cboe=blocked))
+    report = run_cboe(conn, transport)
+    text = report.text()
+    assert text.count("Cboe is not letting automated downloads through right now.") == 1
+    assert "0 of 2 indicators are up to date." in text
+    assert len(cboe_calls(transport)) == 1
+
+
+def test_cboe_requests_follow_the_request_limit_setting(monkeypatch) -> None:
+    from dataclasses import replace
+
+    import bearproof.fetch_data as module
+
+    limits: list[tuple[int, float]] = []
+
+    class SpyLimiter:
+        def __init__(self, max_requests: int, period: float = 60.0, **_: object) -> None:
+            limits.append((max_requests, period))
+
+        def acquire(self) -> None:
+            pass
+
+    monkeypatch.setattr(module, "RateLimiter", SpyLimiter)
+    settings = load_settings()
+    slow = replace(
+        settings, connectors=replace(settings.connectors, cboe_max_requests_per_minute=3)
+    )
+    run_cboe(setup(), FakeTransport(router=router()), only={"cboe"}, settings=slow)
+    assert limits == [(3, 60.0)]
+
+
+def test_a_profile_without_cboe_indicators_skips_the_step_quietly() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    report = run_cboe(conn, transport, profile=WITHOUT_FRED)
+    assert cboe_calls(transport) == []
+    assert "Volatility" not in report.text()
+    assert RunStatusStore(conn).last_run("cboe") is None
+    assert not report.ran_cboe
+
+
+def test_a_crash_in_the_cboe_step_is_recorded_and_never_shows_details() -> None:
+    conn = setup()
+
+    def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "cboe" in url:
+            raise RuntimeError("boom")
+        return router()(url, params)
+
+    report = run_cboe(conn, FakeTransport(router=route))
+    text = report.text()
+    assert report.failed
+    assert "The volatility update stopped because of an unexpected problem" in text
+    assert "boom" not in text
+    run_record = RunStatusStore(conn).last_run("cboe")
+    assert run_record and run_record.outcome == "failed" and "boom" not in run_record.summary
+    assert FxStore(conn).count() == 1
+
+
+def test_only_cboe_runs_when_only_cboe_is_named() -> None:
+    conn = setup(ABC)
+    transport = FakeTransport(router=router())
+    report = run_cboe(conn, transport, only={"cboe"})
+    assert [c for c in transport.calls if "finnhub" in c.url or "nbp" in c.url] == []
+    assert report.text().startswith("Volatility")
+    assert not report.ran_prices and not report.ran_fx and not report.ran_fred
+
+
+def test_an_unusable_profile_is_explained_once_for_both_indicator_steps() -> None:
+    conn = setup(ABC)
+
+    def broken() -> Profile | None:
+        raise ProfileError("The profile 'profile.toml' could not be read: bad line.")
+
+    transport = FakeTransport(router=router())
+    report = run_cboe(conn, transport, profile=broken)
+    text = report.text()
+    assert report.failed
+    assert text.count("The profile 'profile.toml' could not be read: bad line.") == 1
+    assert PriceStore(conn).latest("ABC", "NASDAQ") is not None
+    assert FxStore(conn).count() == 1
+    assert outcomes(conn)["cboe"] == "failed" and outcomes(conn)["fred"] == "failed"
+    assert cboe_calls(transport) == []
+
+
+def test_both_indicator_sources_run_in_one_pass_in_order() -> None:
+    conn = setup()
+    secrets = Secrets(finnhub_api_key=KEY, fred_api_key=FRED_KEY)
+    profile = profile_with("yield_2y", "vix_level")
+    report = run_cboe(conn, FakeTransport(router=router()), profile=profile, secrets=secrets)
+    text = report.text()
+    assert text.index("Exchange rates") < text.index("Economy and credit")
+    assert text.index("Economy and credit") < text.index("Volatility")
+    assert outcomes(conn) == {"fx": "ok", "fred": "ok", "cboe": "ok"}
+
+
+def test_due_run_includes_cboe_without_any_key_then_has_nothing_to_do() -> None:
+    conn = setup()
+    now = datetime(2026, 12, 8, 23, 0, tzinfo=UTC)  # after 17:30 in New York
+    profile = profile_with("vix_level")
+    report, text = due(conn, FakeTransport(router=router()), now, Secrets(), profile)
+    assert report is not None and report.ran_cboe
+    assert "1 of 1 indicators are up to date." in text
+    assert outcomes(conn) == {"cboe": "ok", "fx": "ok"}
+
+    again = FakeTransport(router=router())
+    report, text = due(conn, again, now + timedelta(minutes=10), Secrets(), profile)
+    assert report is None and again.calls == []
+    assert "Volatility: all updated" in text
+
+
+def test_due_run_waits_for_the_us_close() -> None:
+    conn = setup()
+    # Monday's run is done; Tuesday 16:00 in New York is before the 17:30 check.
+    RunStatusStore(conn).record(
+        CollectorRun(
+            "cboe",
+            datetime(2026, 12, 7, 23, 0, tzinfo=UTC),
+            datetime(2026, 12, 7, 23, 1, tzinfo=UTC),
+            "ok",
+            "done",
+        )
+    )
+    early = datetime(2026, 12, 8, 21, 0, tzinfo=UTC)
+    profile = profile_with("vix_level")
+    report, _ = due(conn, FakeTransport(router=router()), early, Secrets(), profile)
+    assert report is not None and not report.ran_cboe
+    late = datetime(2026, 12, 8, 22, 45, tzinfo=UTC)
+    report, _ = due(conn, FakeTransport(router=router()), late, Secrets(), profile)
+    assert report is not None and report.ran_cboe
+
+
+def test_due_run_leaves_cboe_alone_when_the_profile_expects_none() -> None:
+    conn = setup()
+    now = datetime(2026, 12, 8, 23, 0, tzinfo=UTC)
+    report, _ = due(conn, FakeTransport(router=router()), now, Secrets(), WITHOUT_FRED)
+    assert report is not None and not report.ran_cboe
+    assert "cboe" not in outcomes(conn)
+
+
+def test_due_run_with_an_unusable_profile_still_reports_the_problem_for_cboe() -> None:
+    conn = setup()
+    now = datetime(2026, 12, 8, 23, 0, tzinfo=UTC)
+
+    def broken() -> Profile | None:
+        raise ProfileError("The profile file 'x.toml' was not found.")
+
+    report, text = due(conn, FakeTransport(router=router()), now, Secrets(), broken)
+    assert report is not None and report.failed
+    assert "The profile file 'x.toml' was not found." in text
+    assert outcomes(conn)["cboe"] == "failed"

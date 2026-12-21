@@ -2,10 +2,11 @@
 
 This module is the wiring: it reads the settings and keys, builds a rate-limited HTTP
 client for each provider, then refreshes prices for the holdings, the official exchange
-rates and the economy and credit indicators from FRED (the ones the owner's indicator
-profile expects). The services it calls already keep the last good value when a fetch
-fails, so a failing provider never blanks anything; here the outcome is written out so
-the owner can read it. Keys are only handed to the connectors and never printed.
+rates, the economy and credit indicators from FRED and the volatility indicators from Cboe
+(the ones the owner's indicator profile expects). The services it calls already keep the
+last good value when a fetch fails, so a failing provider never blanks anything; here the
+outcome is written out so the owner can read it. Keys are only handed to the connectors and
+never printed.
 
 Every step writes a run record (when it ran and whether everything updated), so the app
 can show when data was last collected. ``--if-due`` runs only the collectors whose
@@ -29,6 +30,9 @@ from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bearproof.asof import format_as_of
+from bearproof.connectors.cboe import CboeClient
+from bearproof.connectors.cboe_indicators import CBOE_INDICATORS
+from bearproof.connectors.cboe_service import CboeReport, CboeService
 from bearproof.connectors.fred import FredClient
 from bearproof.connectors.fred_indicators import FRED_INDICATORS
 from bearproof.connectors.fred_service import FredReport, FredService
@@ -52,6 +56,7 @@ from bearproof.db.status import CollectorRun, Outcome, RunStatusStore
 from bearproof.messages import Message, missing_key
 from bearproof.risk.profile import Profile, ProfileError, RiskSetup, apply_profile, load_profile
 from bearproof.schedule import (
+    CBOE_COLLECTOR,
     FRED_COLLECTOR,
     FX_COLLECTOR,
     PRICES_PREFIX,
@@ -77,6 +82,7 @@ class FetchReport:
     prices: RefreshReport | None = None
     fx: FxReport | None = None
     fred: FredReport | None = None
+    cboe: CboeReport | None = None
     # Setup notes and unexpected failures that belong to no single holding.
     notes: tuple[Message, ...] = ()
     # True when a step crashed for a reason we did not anticipate.
@@ -86,6 +92,7 @@ class FetchReport:
     ran_prices: bool = True
     ran_fx: bool = True
     ran_fred: bool = False
+    ran_cboe: bool = False
 
     def text(self) -> str:
         lines: list[str] = []
@@ -94,7 +101,11 @@ class FetchReport:
         if self.ran_fx:
             lines += ([""] if lines else []) + self._fx_lines()
         if self.ran_fred:
-            lines += ([""] if lines else []) + self._fred_lines()
+            lines += ([""] if lines else []) + _indicator_lines(
+                "Economy and credit", "FRED", self.fred
+            )
+        if self.ran_cboe:
+            lines += ([""] if lines else []) + _indicator_lines("Volatility", "Cboe", self.cboe)
         for note in self.notes:
             lines += ["", note.text()]
         return "\n".join(lines).strip() + "\n"
@@ -145,26 +156,29 @@ class FetchReport:
             lines.append("  " + fx.problem.text())
         return lines
 
-    def _fred_lines(self) -> list[str]:
-        lines = ["Economy and credit"]
-        fred = self.fred
-        if fred is None:
-            lines.append("  Not updated this time (see below).")
-            return lines
-        lines.append(f"  {fred.updated} of {len(fred.results)} indicators are up to date.")
-        for r in fred.results:
-            if r.problem is None:
-                continue
-            what = r.problem.what
-            if fred.provider_problem:
-                what = what.replace(fred.provider_problem, "")
-            sentence = " ".join(f"{what} {r.problem.effect}".split())
-            if r.problem.next_step.startswith("Add a [risk."):
-                sentence += f" What to do: {r.problem.next_step}"
-            lines.append(f"  {sentence}")
-        if fred.provider_problem:
-            lines.append(f"  FRED: {fred.provider_problem}")
+
+def _indicator_lines(
+    title: str, provider: str, report: FredReport | CboeReport | None
+) -> list[str]:
+    """The report section of one indicator source (FRED or Cboe)."""
+    lines = [title]
+    if report is None:
+        lines.append("  Not updated this time (see below).")
         return lines
+    lines.append(f"  {report.updated} of {len(report.results)} indicators are up to date.")
+    for r in report.results:
+        if r.problem is None:
+            continue
+        what = r.problem.what
+        if report.provider_problem:
+            what = what.replace(report.provider_problem, "")
+        sentence = " ".join(f"{what} {r.problem.effect}".split())
+        if r.problem.next_step.startswith("Add a [risk."):
+            sentence += f" What to do: {r.problem.next_step}"
+        lines.append(f"  {sentence}")
+    if report.provider_problem:
+        lines.append(f"  {provider}: {report.provider_problem}")
+    return lines
 
 
 def _day(day: date) -> str:
@@ -207,7 +221,7 @@ def _unexpected(step: str, exc: Exception) -> Message:
 def _profile_problem(exc: ProfileError) -> Message:
     return Message(
         str(exc),
-        "Economy and credit figures were not updated this time.",
+        "Economy, credit and volatility figures were not updated this time.",
         "Fix the indicator profile file named above, then run the check again.",
     )
 
@@ -231,6 +245,11 @@ def _fred_outcome(fred: FredReport) -> tuple[Outcome, str]:
     return outcome, f"{fred.updated} of {len(fred.results)} indicators are up to date."
 
 
+def _cboe_outcome(cboe: CboeReport) -> tuple[Outcome, str]:
+    outcome: Outcome = "ok" if cboe.updated == len(cboe.results) else "problem"
+    return outcome, f"{cboe.updated} of {len(cboe.results)} indicators are up to date."
+
+
 def risk_setup(settings: Settings, profile: ProfileLoader) -> RiskSetup:
     """The settings with the owner's private profile applied (raises ``ProfileError``)."""
     return apply_profile(settings.risk, profile())
@@ -238,6 +257,10 @@ def risk_setup(settings: Settings, profile: ProfileLoader) -> RiskSetup:
 
 def has_fred_indicators(setup: RiskSetup) -> bool:
     return any(name in FRED_INDICATORS for name in setup.expected)
+
+
+def has_cboe_indicators(setup: RiskSetup) -> bool:
+    return any(name in CBOE_INDICATORS for name in setup.expected)
 
 
 def run_fetch(
@@ -251,12 +274,12 @@ def run_fetch(
     only: Collection[str] | None = None,
     profile: ProfileLoader = load_profile,
 ) -> FetchReport:
-    """Refresh prices for the holdings, then the exchange rates and the FRED indicators.
+    """Refresh prices for the holdings, then the exchange rates and the FRED and Cboe indicators.
 
-    Writes to ``conn``. ``only`` names the collectors to run (``"fx"``, ``"fred"`` and
-    ``"prices:<exchange>"``); the default runs everything. ``profile`` reads the owner's
-    private indicator profile, which decides which FRED indicators are wanted. Each collector
-    that runs leaves a record in the run history.
+    Writes to ``conn``. ``only`` names the collectors to run (``"fx"``, ``"fred"``, ``"cboe"``
+    and ``"prices:<exchange>"``); the default runs everything. ``profile`` reads the owner's
+    private indicator profile, which decides which FRED and Cboe indicators are wanted. Each
+    collector that runs leaves a record in the run history.
     """
     timezone = settings.general.timezone
     try:
@@ -341,48 +364,86 @@ def run_fetch(
             fx_outcome, fx_summary = _fx_outcome(fx)
         status.record(CollectorRun(FX_COLLECTOR, started, clock(), fx_outcome, fx_summary))
 
-    fred: FredReport | None = None
     run_fred = only is None or FRED_COLLECTOR in only
-    if run_fred:
-        started = clock()
-        fred_outcome: Outcome = "failed"
-        fred_summary = "The economy and credit update stopped because of an unexpected problem."
+    run_cboe = only is None or CBOE_COLLECTOR in only
+    setup: RiskSetup | None = None
+    if run_fred or run_cboe:
         try:
             setup = risk_setup(settings, profile)
         except ProfileError as exc:
             notes.append(_profile_problem(exc))
             failed = True
+
+    fred: FredReport | None = None
+    if run_fred:
+        started = clock()
+        fred_outcome: Outcome = "failed"
+        fred_summary = "The economy and credit update stopped because of an unexpected problem."
+        if setup is None:
             fred_summary = "The indicator profile could not be used."
+        elif not has_fred_indicators(setup):
+            run_fred = False  # the profile expects nothing from FRED
+        elif not secrets.fred_api_key:
+            notes.append(missing_key(FRED_KEY_NAME))
+            fred_outcome, fred_summary = "problem", "The FRED key is not set."
         else:
-            if not has_fred_indicators(setup):
-                run_fred = False  # the profile expects nothing from FRED
-            elif not secrets.fred_api_key:
-                notes.append(missing_key(FRED_KEY_NAME))
-                fred_outcome, fred_summary = "problem", "The FRED key is not set."
-            else:
-                try:
-                    fred = FredService(
-                        FredClient(
-                            build_http(
-                                transport,
-                                settings,
-                                settings.connectors.fred_max_requests_per_minute,
-                                sleep,
-                            ),
-                            secrets.fred_api_key,
-                            prices_store.save_raw,
+            try:
+                fred = FredService(
+                    FredClient(
+                        build_http(
+                            transport,
+                            settings,
+                            settings.connectors.fred_max_requests_per_minute,
+                            sleep,
                         ),
-                        ReadingStore(conn),
-                        clock,
-                    ).refresh(setup.expected, setup.risk.thresholds)
-                except Exception as exc:
-                    notes.append(_unexpected("The economy and credit update", exc))
-                    failed = True
-                else:
-                    fred_outcome, fred_summary = _fred_outcome(fred)
+                        secrets.fred_api_key,
+                        prices_store.save_raw,
+                    ),
+                    ReadingStore(conn),
+                    clock,
+                ).refresh(setup.expected, setup.risk.thresholds)
+            except Exception as exc:
+                notes.append(_unexpected("The economy and credit update", exc))
+                failed = True
+            else:
+                fred_outcome, fred_summary = _fred_outcome(fred)
         if run_fred:
             status.record(
                 CollectorRun(FRED_COLLECTOR, started, clock(), fred_outcome, fred_summary)
+            )
+
+    cboe: CboeReport | None = None
+    if run_cboe:
+        started = clock()
+        cboe_outcome: Outcome = "failed"
+        cboe_summary = "The volatility update stopped because of an unexpected problem."
+        if setup is None:
+            cboe_summary = "The indicator profile could not be used."
+        elif not has_cboe_indicators(setup):
+            run_cboe = False  # the profile expects nothing from Cboe
+        else:
+            try:
+                cboe = CboeService(
+                    CboeClient(
+                        build_http(
+                            transport,
+                            settings,
+                            settings.connectors.cboe_max_requests_per_minute,
+                            sleep,
+                        ),
+                        prices_store.save_raw,
+                    ),
+                    ReadingStore(conn),
+                    clock,
+                ).refresh(setup.expected, setup.risk.thresholds)
+            except Exception as exc:
+                notes.append(_unexpected("The volatility update", exc))
+                failed = True
+            else:
+                cboe_outcome, cboe_summary = _cboe_outcome(cboe)
+        if run_cboe:
+            status.record(
+                CollectorRun(CBOE_COLLECTOR, started, clock(), cboe_outcome, cboe_summary)
             )
 
     return FetchReport(
@@ -390,12 +451,14 @@ def run_fetch(
         prices,
         fx,
         fred,
+        cboe,
         tuple(notes),
         failed,
         tuple(skipped),
         run_prices,
         run_fx,
         run_fred,
+        run_cboe,
     )
 
 
@@ -403,6 +466,8 @@ def _collector_name(collector: str) -> str:
     exchange = exchange_of(collector)
     if collector == FRED_COLLECTOR:
         return "Economy and credit"
+    if collector == CBOE_COLLECTOR:
+        return "Volatility"
     return "Exchange rates" if exchange is None else f"Prices ({exchange})"
 
 
@@ -435,20 +500,23 @@ def run_due(
     """Run only what is due. Returns the report (``None`` if nothing was due) and the text.
 
     The FRED check is scheduled only when a key is set and the profile expects a FRED
-    indicator; a profile that cannot be read still schedules it, so the problem is reported.
+    indicator; the Cboe check needs no key and is scheduled when the profile expects a Cboe
+    indicator. A profile that cannot be read still schedules both, so the problem is reported.
     """
     now = clock()
     listings, _ = listings_from_holdings(conn)
     try:
-        fred_wanted = has_fred_indicators(risk_setup(settings, profile))
+        setup = risk_setup(settings, profile)
+        fred_wanted, cboe_wanted = has_fred_indicators(setup), has_cboe_indicators(setup)
     except ProfileError:
-        fred_wanted = True
+        fred_wanted = cboe_wanted = True
     due = due_collectors(
         settings.schedule,
         RunStatusStore(conn),
         now,
         {x.exchange for x in listings},
         fred=fred_wanted and bool(secrets.fred_api_key),
+        cboe=cboe_wanted,
     )
     if not due:
         lines = ["Nothing is due right now."]
@@ -471,7 +539,7 @@ def run_due(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="fetch-data", description="Fetch prices, exchange rates and economy indicators once."
+        prog="fetch-data", description="Fetch prices, exchange rates and risk indicators once."
     )
     parser.add_argument(
         "--if-due",
