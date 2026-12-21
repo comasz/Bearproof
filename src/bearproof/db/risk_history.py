@@ -138,6 +138,17 @@ class RiskHistoryStore:
         ).fetchall()
         return self._build(rows)
 
+    def last_total_before(self, day: date) -> tuple[date, int] | None:
+        """The shown total of the last day before ``day`` that had one, with its date."""
+        row = self._conn.execute(
+            "SELECT score_date, shown_total FROM risk_score_days "
+            "WHERE score_date < ? AND shown_total IS NOT NULL ORDER BY score_date DESC LIMIT 1",
+            (day.isoformat(),),
+        ).fetchone()
+        if row is None:
+            return None
+        return date.fromisoformat(row["score_date"]), row["shown_total"]
+
     def change_since_previous(self, day: date) -> ScoreChange | None:
         """Movement of the shown total against the last earlier day that had a total.
 
@@ -148,17 +159,10 @@ class RiskHistoryStore:
         ).fetchone()
         if today is None or today["shown_total"] is None:
             return None
-        before = self._conn.execute(
-            "SELECT score_date, shown_total FROM risk_score_days "
-            "WHERE score_date < ? AND shown_total IS NOT NULL ORDER BY score_date DESC LIMIT 1",
-            (day.isoformat(),),
-        ).fetchone()
+        before = self.last_total_before(day)
         if before is None:
             return None
-        return ScoreChange(
-            change=today["shown_total"] - before["shown_total"],
-            since=date.fromisoformat(before["score_date"]),
-        )
+        return ScoreChange(change=today["shown_total"] - before[1], since=before[0])
 
     def group_series(self, group: str, start: date, end: date) -> list[tuple[date, float]]:
         """Points of one group on each day from ``start`` to ``end``, oldest first."""
