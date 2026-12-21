@@ -153,6 +153,12 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - A day on which no total could be given is kept too, with the reason in plain words and no band, so a chart shows a gap instead of a made-up number.
 - "Change since yesterday" compares the shown total with the last earlier day that had one, and says which day that was, so a weekend or a gap in the data is not read as no change.
 
+**Working out the score now (implemented):**
+
+- `task score-now` scores what is already stored. It never fetches data. It loads the settings and the private profile, takes the newest stored reading of each expected indicator, works out the total and the group points, and prints a plain summary: the score out of 100 and its band with an "as of" time, the change since the last earlier day that had a total (with that day's date), "X of N indicators available", the points of each group out of its weight, the indicators left out and why (no reading yet, or how many days old it is), and the indicators in switched-on groups that have no levels and so cannot be scored.
+- The day it belongs to is the date in the owner's time zone (`general.timezone`). Unless `--dry-run` is given, the day is kept in the score history; running it again the same day replaces that day, but never with an older result. When too little has data, the summary says why and a gap is kept for the day instead of a number.
+- A profile or settings problem is explained in plain words, nothing is saved, and the exit code is 1.
+
 **Indicator set and private profiles (implemented):**
 
 - The built-in indicators and their groups are listed in one place (the indicator catalogue). They are the example indicators in the table above, split into 28 named indicators, and they decide what "N" is in "X of N indicators available".

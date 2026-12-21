@@ -21,7 +21,7 @@ Use [Task](https://taskfile.dev) (go-task) with a single `Taskfile.yml` at the r
 | `check-data` | Fail if data files, databases, logs or exports are tracked by git | |
 | `fetch-data` | Run every collector once, writing to the local database | Respects rate limits |
 | `fetch-due` | Run only the collectors whose scheduled time has passed | Safe to start every few minutes; does nothing when nothing is due |
-| `score-now` | Recalculate the risk score from stored data and print a plain summary | Read only |
+| `score-now` | Recalculate the risk score from stored data and print a plain summary | Never fetches or trades. Keeps the day in the local score history; add `--dry-run` to only print |
 | `create-login` | Create the dashboard login: a password and an authenticator app | Run on the host machine only. Add `--replace` to reset it |
 | `unlock-login` | End a sign-in pause caused by repeated wrong passwords | |
 | `dashboard` | Start the web dashboard | Listens on this machine only; put an HTTPS proxy in front |
@@ -48,6 +48,8 @@ Example cron line, running from the project folder:
 ```
 */10 * * * * cd /path/to/bearproof && task fetch-due >> logs/fetch.log 2>&1
 ```
+
+**What `score-now` does:** it takes the readings already stored by the collectors, applies your indicator profile, works out today's risk score, keeps the day in the score history (the day is the date in your time zone) and prints a summary in plain words: the score and band, the change since the last day that had a score, how many indicators were available, the points of each group, what was left out and why, and which indicators have no watch and danger levels yet. Run `task score-now -- --dry-run` to look without keeping anything. It makes no network calls. Run `task fetch-data` first if the readings are old.
 
 **Signing in:** the dashboard has one owner and no sign-up page. On the machine that runs it, run `task create-login`. You type a password (at least 12 characters, not echoed), and the task shows an authenticator setup key and eight recovery codes once, on the terminal. Add the key to an authenticator app, and keep the recovery codes away from the server. Then `task dashboard` starts the app on `127.0.0.1:8000`.
 

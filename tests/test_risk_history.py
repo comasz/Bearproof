@@ -210,6 +210,18 @@ def test_no_change_without_an_earlier_total_or_without_a_total_today() -> None:
     assert s.change_since_previous(date(2026, 12, 12)) is None  # day not stored
 
 
+def test_last_total_before_skips_days_without_a_total_and_later_days() -> None:
+    s = store()
+    low = compute_score(EXPECTED, [reading("mood_a", 2, "mood")], SETTINGS, NOW)
+    s.save(day_record(date(2026, 12, 10), trend=0, credit=0, mood=0))
+    s.save(daily_score(date(2026, 12, 11), low, LEVELS, NOW))  # no total
+    s.save(day_record(date(2026, 12, 14), trend=1, credit=1, mood=1))
+    assert s.last_total_before(date(2026, 12, 13)) == (date(2026, 12, 10), 0)
+    assert s.last_total_before(date(2026, 12, 14)) == (date(2026, 12, 10), 0)
+    assert s.last_total_before(date(2026, 12, 20)) == (date(2026, 12, 14), 50)
+    assert s.last_total_before(date(2026, 12, 10)) is None
+
+
 def test_group_series_follows_one_group_over_time() -> None:
     s = store()
     s.save(day_record(date(2026, 12, 14), credit=0))
