@@ -62,6 +62,11 @@ tasks:
     cmds:
       - "{{.PY}} -m bearproof.fetch_data --if-due"
 
+  score-now:
+    desc: Work out today's risk score from stored readings and print a summary (add -- --dry-run to keep nothing)
+    cmds:
+      - "{{.PY}} -m bearproof.score_now {{.CLI_ARGS}}"
+
   create-login:
     desc: Create the dashboard login (password and authenticator app); add --replace to reset it
     interactive: true
