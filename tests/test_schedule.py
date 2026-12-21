@@ -154,6 +154,52 @@ def test_a_failed_fred_run_is_retried_then_given_up_until_the_next_morning() -> 
     ]
 
 
+def test_cboe_is_only_scheduled_when_asked_for() -> None:
+    now = utc(2026, 12, 8, 23, 0)
+    assert "cboe" not in names(due_collectors(SCHEDULE, store(), now, [], fred=True))
+    assert names(due_collectors(SCHEDULE, store(), now, [], fred=True, cboe=True)) == [
+        "fx",
+        "fred",
+        "cboe",
+    ]
+
+
+def test_cboe_waits_for_the_close_in_new_york() -> None:
+    s = store()
+    record(s, "cboe", utc(2026, 12, 7, 22, 40))
+    record(s, "fx", utc(2026, 12, 8, 12, 5))
+    # 22:00 UTC = 17:00 New York in December, before the 17:30 check -> yesterday's run counts
+    assert due_collectors(SCHEDULE, s, utc(2026, 12, 8, 22, 0), [], cboe=True) == []
+    # 22:45 UTC = 17:45 New York, after it -> due
+    assert names(due_collectors(SCHEDULE, s, utc(2026, 12, 8, 22, 45), [], cboe=True)) == ["cboe"]
+    record(s, "cboe", utc(2026, 12, 8, 22, 50))
+    assert due_collectors(SCHEDULE, s, utc(2026, 12, 8, 23, 30), [], cboe=True) == []
+
+
+def test_cboe_follows_summer_time_and_skips_weekends() -> None:
+    s = store()
+    record(s, "fx", utc(2026, 7, 10, 12, 5))
+    record(s, "cboe", utc(2026, 7, 9, 21, 45))
+    # In July New York is UTC-4: 17:30 is 21:30 UTC, so 21:15 UTC is still before it.
+    assert due_collectors(SCHEDULE, s, utc(2026, 7, 10, 21, 15), [], cboe=True) == []
+    assert names(due_collectors(SCHEDULE, s, utc(2026, 7, 10, 21, 45), [], cboe=True)) == ["cboe"]
+    # Saturday and Sunday ask for nothing new after Friday's good run.
+    record(s, "cboe", utc(2026, 7, 10, 21, 50))
+    assert due_collectors(SCHEDULE, s, utc(2026, 7, 12, 15, 0), [], cboe=True) == []
+
+
+def test_a_failed_cboe_run_is_retried_then_given_up_until_the_next_evening() -> None:
+    s = store()
+    record(s, "fx", utc(2026, 12, 8, 12, 5))
+    for minute in (35, 40, 50):  # three attempts after the 22:30 UTC slot
+        record(s, "cboe", utc(2026, 12, 8, 22, minute), "failed")
+    assert due_collectors(SCHEDULE, s, utc(2026, 12, 9, 2, 0), [], cboe=True) == []
+    assert names(due_collectors(SCHEDULE, s, utc(2026, 12, 9, 22, 45), [], cboe=True)) == [
+        "fx",
+        "cboe",
+    ]
+
+
 def test_a_good_run_after_the_slot_means_not_due() -> None:
     s = store()
     record(s, "prices:GPW", utc(2026, 12, 8, 16, 31))
@@ -222,6 +268,7 @@ def test_collector_names_round_trip() -> None:
         ("prices_after_close_minutes = -1", "schedule.prices_after_close_minutes"),
         ('fx_check_time = "9:00"', "schedule.fx_check_time"),
         ('fred_check_time = "25:00"', "schedule.fred_check_time"),
+        ('cboe_check_time = "5pm"', "schedule.cboe_check_time"),
         ("retry_after_minutes = 0", "schedule.retry_after_minutes"),
         ("max_attempts = 0", "schedule.max_attempts"),
     ],
