@@ -195,6 +195,7 @@ def test_stooq_server_error() -> None:
 
 def test_stooq_symbols_and_support() -> None:
     assert stooq_symbol(Listing("BRK.B", "x", "NYSE")) == "brk-b.us"
-    assert stooq_symbol(Listing("GHI", "x", "LSE")) == "ghi.uk"
-    assert stooq_symbol(Listing("JKL", "x", "XETRA")) == "jkl.de"
-    assert not stooq(FakeTransport()).supports(Listing("MNO", "x", "TSX"))
+    assert stooq_symbol(Listing("GHI", "x", "GPW")) == "ghi.pl"
+    # Toronto, London and Xetra prices come from Alpha Vantage, not from Stooq.
+    for exchange in ("TSX", "LSE", "XETRA"):
+        assert not stooq(FakeTransport()).supports(Listing("MNO", "x", exchange))

@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -38,6 +38,17 @@ NBP_BODY = json.dumps(
 
 
 FRED_KEY = "dummy-fred-value"
+AV_KEY = "dummy-alphavantage-value"
+
+
+def alphavantage_body(newest: str = "2026-12-07") -> str:
+    """Made-up daily bars for any symbol: the newest dated ``newest``, close 12.5."""
+    last = date.fromisoformat(newest)
+    bars = {
+        last.isoformat(): {"4. close": "12.5000", "5. volume": "900"},
+        (last - timedelta(days=3)).isoformat(): {"4. close": "12.0000", "5. volume": "800"},
+    }
+    return json.dumps({"Time Series (Daily)": bars})
 
 
 def fred_body(newest: str = "3.50") -> str:
@@ -76,8 +87,11 @@ def router(
     stooq: Response | ConnectorError | None = None,
     fred: Response | ConnectorError | None = None,
     cboe: Response | ConnectorError | None = None,
+    alphavantage: Response | ConnectorError | None = None,
 ):
     def route(url: str, params: Mapping[str, str]) -> Response | ConnectorError:
+        if "alphavantage" in url:
+            return alphavantage or ok(alphavantage_body())
         if "cboe" in url:
             return cboe or ok(VIX3M_FILE if "VIX3M" in url else VIX_FILE)
         if "stlouisfed" in url:
@@ -803,3 +817,196 @@ def test_due_run_with_an_unusable_profile_still_reports_the_problem_for_cboe() -
     assert report is not None and report.failed
     assert "The profile file 'x.toml' was not found." in text
     assert outcomes(conn)["cboe"] == "failed"
+
+
+# --- Toronto, London and Xetra prices (Alpha Vantage) ---
+
+GHI = Holding("GHI", "LSE", "GBP", Decimal("3"))
+JKL = Holding("JKL", "TSX", "CAD", Decimal("4"))
+MNO = Holding("MNO", "XETRA", "EUR", Decimal("6"))
+
+
+def run_av(conn, transport: FakeTransport, key: str = AV_KEY, now: datetime = NOW, settings=None):
+    return run_fetch(
+        conn,
+        settings or load_settings(),
+        Secrets(finnhub_api_key=KEY, alphavantage_api_key=key),
+        transport,
+        clock=lambda: now,
+        sleep=FakeClock().sleep,
+        only={"prices:LSE", "prices:TSX", "prices:XETRA"},
+        profile=WITHOUT_FRED,
+    )
+
+
+def av_calls(transport: FakeTransport) -> list[str]:
+    return [c.params["symbol"] for c in transport.calls if "alphavantage" in c.url]
+
+
+def with_av_limit(per_day: int):
+    from dataclasses import replace
+
+    settings = load_settings()
+    return replace(
+        settings, connectors=replace(settings.connectors, alphavantage_max_requests_per_day=per_day)
+    )
+
+
+def test_toronto_london_and_xetra_prices_come_from_alpha_vantage() -> None:
+    conn = setup(GHI, JKL, MNO)
+    transport = FakeTransport(router=router())
+    report = run_av(conn, transport)
+    assert sorted(av_calls(transport)) == ["GHI.LON", "JKL.TRT", "MNO.DEX"]
+    assert not [c for c in transport.calls if "stooq" in c.url]
+    assert "3 of 3 prices are up to date." in report.text()
+    quote = PriceStore(conn).latest("GHI", "LSE")
+    assert quote and quote.source == "Alpha Vantage" and quote.price == Decimal("12.5")
+    assert outcomes(conn) == {"prices:LSE": "ok", "prices:TSX": "ok", "prices:XETRA": "ok"}
+
+
+def test_the_alpha_vantage_key_is_never_saved_or_shown() -> None:
+    conn = setup(GHI)
+    transport = FakeTransport(router=router())
+    report = run_av(conn, transport)
+    assert KEY not in report.text() and AV_KEY not in report.text()
+    assert AV_KEY not in "\n".join(conn.iterdump())
+    assert AV_KEY not in repr(Secrets(alphavantage_api_key=AV_KEY))
+    assert PriceStore(conn).raw_count("Alpha Vantage") == 1
+
+
+def test_a_missing_key_is_explained_and_nothing_is_requested() -> None:
+    conn = setup(GHI)
+    transport = FakeTransport(router=router())
+    report = run_av(conn, transport, key="")
+    assert av_calls(transport) == [] and not [c for c in transport.calls if "stooq" in c.url]
+    text = report.text()
+    assert "BEARPROOF_ALPHAVANTAGE_API_KEY" in text and "enter these prices by hand" in text
+    assert "GHI (LSE)" in text
+    assert outcomes(conn) == {"prices:LSE": "problem"}
+
+
+def test_no_note_without_a_key_when_no_holding_needs_it() -> None:
+    conn = setup(ABC, DEF)
+    report = run(conn, FakeTransport(router=router()))
+    assert "ALPHAVANTAGE" not in report.text()
+
+
+def test_a_price_that_is_already_the_newest_close_costs_no_request() -> None:
+    conn = setup(GHI)
+    run_av(conn, FakeTransport(router=router()))
+    again = FakeTransport(router=router())
+    report = run_av(conn, again, now=NOW + timedelta(hours=1))
+    assert av_calls(again) == []
+    assert "1 of 1 prices are up to date." in report.text()
+
+
+def test_an_older_price_is_requested_again() -> None:
+    conn = setup(GHI)
+    run_av(conn, FakeTransport(router=router(alphavantage=ok(alphavantage_body("2026-12-04")))))
+    again = FakeTransport(router=router())
+    run_av(conn, again, now=NOW + timedelta(hours=1))
+    assert av_calls(again) == ["GHI.LON"]
+
+
+def test_after_the_next_close_the_saved_price_is_requested_again() -> None:
+    conn = setup(GHI)
+    run_av(conn, FakeTransport(router=router()))  # Tuesday 15:00 UTC: Monday's close is newest
+    evening = FakeTransport(router=router(alphavantage=ok(alphavantage_body("2026-12-08"))))
+    run_av(conn, evening, now=NOW + timedelta(hours=3))  # past Tuesday's close plus 30 minutes
+    assert av_calls(evening) == ["GHI.LON"]
+    quote = PriceStore(conn).latest("GHI", "LSE")
+    assert quote and quote.as_of.date().isoformat() == "2026-12-08"
+
+
+def test_the_daily_allowance_is_shared_across_runs_and_reported_once() -> None:
+    conn = setup(GHI, JKL, MNO)
+    transport = FakeTransport(router=router())
+    report = run_av(conn, transport, settings=with_av_limit(2))
+    assert len(av_calls(transport)) == 2
+    text = report.text()
+    assert text.count("allowance") == 1
+    assert "2 of 3 prices are up to date." in text
+    # The same day, a second run has nothing left to spend.
+    later = FakeTransport(router=router())
+    run_av(conn, later, now=NOW + timedelta(hours=2), settings=with_av_limit(2))
+    assert av_calls(later) == []
+
+
+def test_requests_older_than_a_day_do_not_count_against_the_allowance() -> None:
+    conn = setup(GHI)
+    store = PriceStore(conn)
+    for _ in range(2):
+        store.save_raw("Alpha Vantage", "daily OLD.LON", 200, "{}", NOW - timedelta(hours=25))
+    transport = FakeTransport(router=router())
+    run_av(conn, transport, settings=with_av_limit(2))
+    assert len(av_calls(transport)) == 1
+    store.save_raw("Alpha Vantage", "daily OLD.LON", 200, "{}", NOW - timedelta(hours=3))
+    # Recent requests do: the allowance is 2, one was used just now and one three hours ago.
+    other = setup(JKL)
+    for _ in range(2):
+        PriceStore(other).save_raw("Alpha Vantage", "x", 200, "{}", NOW - timedelta(hours=3))
+    blocked = FakeTransport(router=router())
+    run_av(other, blocked, settings=with_av_limit(2))
+    assert av_calls(blocked) == []
+
+
+def test_a_limit_notice_is_reported_once_and_stops_further_requests() -> None:
+    conn = setup(GHI, JKL, MNO)
+    notice = ok(json.dumps({"Information": "Our standard API rate limit is 25 requests per day."}))
+    transport = FakeTransport(router=router(alphavantage=notice))
+    report = run_av(conn, transport)
+    assert len(av_calls(transport)) == 1
+    text = report.text()
+    assert text.count("Alpha Vantage is limiting requests") == 1
+    assert "0 of 3 prices are up to date." in text
+    assert "rate limit is 25" not in text
+    assert outcomes(conn)["prices:LSE"] == "problem"
+
+
+def test_a_failed_price_keeps_the_last_good_one_marked_out_of_date() -> None:
+    conn = setup(GHI)
+    run_av(conn, FakeTransport(router=router(alphavantage=ok(alphavantage_body("2026-12-01")))))
+    bad = ok(json.dumps({"Error Message": "Invalid API call."}))
+    report = run_av(
+        conn, FakeTransport(router=router(alphavantage=bad)), now=NOW + timedelta(days=2)
+    )
+    assert "GHI (LSE)" in report.text() and "last good price" in report.text()
+    quote = PriceStore(conn).latest("GHI", "LSE")
+    assert quote and quote.as_of.date().isoformat() == "2026-12-01"
+
+
+def test_alpha_vantage_requests_follow_the_request_limit_setting(monkeypatch) -> None:
+    from dataclasses import replace
+
+    import bearproof.fetch_data as module
+
+    limits: list[tuple[int, float]] = []
+
+    class SpyLimiter:
+        def __init__(self, max_requests: int, period: float = 60.0, **_: object) -> None:
+            limits.append((max_requests, period))
+
+        def acquire(self) -> None:
+            pass
+
+    monkeypatch.setattr(module, "RateLimiter", SpyLimiter)
+    settings = load_settings()
+    slow = replace(
+        settings, connectors=replace(settings.connectors, alphavantage_max_requests_per_minute=3)
+    )
+    run_av(setup(GHI), FakeTransport(router=router()), settings=slow)
+    assert (3, 60.0) in limits
+
+
+def test_due_run_fetches_london_prices_after_the_close_and_then_waits() -> None:
+    conn = setup(GHI)
+    secrets = Secrets(alphavantage_api_key=AV_KEY)
+    # Tuesday 18:00 UTC is after the London close plus the 30 minute delay.
+    evening = datetime(2026, 12, 8, 18, 0, tzinfo=UTC)
+    transport = FakeTransport(router=router())
+    report, text = due(conn, transport, evening, secrets)
+    assert report is not None and "1 of 1 prices are up to date." in text
+    assert av_calls(transport) == ["GHI.LON"]
+    again = FakeTransport(router=router())
+    report, text = due(conn, again, evening + timedelta(minutes=10), secrets)
+    assert report is None and again.calls == []

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -9,6 +9,7 @@ from bearproof.schedule import (
     DueItem,
     due_collectors,
     exchange_of,
+    latest_close_day,
     latest_slot,
     parse_clock,
     prices_collector,
@@ -278,3 +279,16 @@ def test_bad_schedule_settings_are_explained(tmp_path, entry: str, text: str) ->
     path.write_text(f"[schedule]\n{entry}\n")
     with pytest.raises(SettingsError, match=text):
         load_settings(path)
+
+
+def test_latest_close_day_is_the_day_of_the_last_check_that_has_passed() -> None:
+    # London closes 16:30 and the check runs 30 minutes later; 2026-12-08 is a Tuesday.
+    assert latest_close_day("LSE", utc(2026, 12, 8, 16, 59), HALF_HOUR) == date(2026, 12, 7)
+    assert latest_close_day("LSE", utc(2026, 12, 8, 17, 0), HALF_HOUR) == date(2026, 12, 8)
+    # Over a weekend the newest close is Friday's.
+    assert latest_close_day("LSE", utc(2026, 12, 13, 12, 0), HALF_HOUR) == date(2026, 12, 11)
+    # Toronto follows its own clock: 16:30 in winter is 21:30 UTC.
+    assert latest_close_day("TSX", utc(2026, 12, 8, 21, 29), HALF_HOUR) == date(2026, 12, 7)
+    assert latest_close_day("TSX", utc(2026, 12, 8, 21, 30), HALF_HOUR) == date(2026, 12, 8)
+    # The local date is used even when UTC has already moved on to the next day.
+    assert latest_close_day("TSX", utc(2026, 12, 9, 1, 0), HALF_HOUR) == date(2026, 12, 8)

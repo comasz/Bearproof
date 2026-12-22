@@ -1,4 +1,4 @@
-"""Price connectors: Finnhub (US quotes) and Stooq (daily bars for other exchanges).
+"""Price connectors: Finnhub (US quotes) and Stooq (daily bars for Warsaw).
 
 Each client turns one listing into a ``Quote`` or raises ``ConnectorError`` with a
 plain-language reason. Raw responses go to an optional sink before anything is parsed, so
@@ -152,8 +152,6 @@ _STOOQ_SUFFIX = {
     "NASDAQ": ".us",
     "ARCA": ".us",
     "GPW": ".pl",
-    "XETRA": ".de",
-    "LSE": ".uk",
 }
 
 
