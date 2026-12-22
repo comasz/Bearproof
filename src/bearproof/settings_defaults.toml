@@ -214,6 +214,27 @@ direction = "lower_is_worse"
 watch = -2.0
 danger = -5.0
 
+[risk.thresholds.sp500_vs_50d]
+# How far the S&P 500 sits from its average of the last 50 trading days (percent). Below zero
+# means the market has slipped under its recent trend.
+direction = "lower_is_worse"
+watch = 0.0
+danger = -5.0
+
+[risk.thresholds.sp500_vs_200d]
+# The same against the last 200 trading days (percent), the long-term trend. A sustained
+# slide below it is a classic bear-market sign.
+direction = "lower_is_worse"
+watch = 0.0
+danger = -8.0
+
+[risk.thresholds.sp500_drawdown]
+# How far the S&P 500 is below its highest close of the last 252 trading days (percent). A
+# drop of 10% is called a correction.
+direction = "lower_is_worse"
+watch = -5.0
+danger = -10.0
+
 # --- from Cboe ---
 
 [risk.thresholds.vix_level]

@@ -1,9 +1,11 @@
 """Which risk indicators come from FRED, and how a series becomes one reading.
 
 Each entry names the indicator (it must exist in the catalogue), the FRED series that feeds
-it, and how the value is worked out: the latest figure itself, or how much it moved over the
-last ``lookback`` published figures. The watch and danger levels are not here; they are
-settings (``[risk.thresholds.<id>]``), so the owner can change them.
+it, and how the value is worked out: the latest figure itself, how much it moved over the
+last ``lookback`` published figures, how far it sits from the average of the last ``window``
+figures, or how far it sits below the highest of the last ``window`` figures. The watch and
+danger levels are not here; they are settings (``[risk.thresholds.<id>]``), so the owner can
+change them.
 
 The note on each reading is one plain sentence saying where the value stands against those
 levels. The reading's "as of" day is the day of the newest figure used, so a figure that FRED
@@ -23,7 +25,8 @@ from bearproof.connectors.http import ConnectorError
 from bearproof.risk.readings import IndicatorReading
 from bearproof.risk.scoring import Threshold, score_value
 
-Method = Literal["level", "change", "percent_change"]
+Method = Literal["level", "change", "percent_change", "vs_average", "below_high"]
+_WINDOW_METHODS = ("vs_average", "below_high")
 SOURCE_NAME = "FRED"
 
 
@@ -36,18 +39,26 @@ class FredIndicator:
     method: Method
     # For "change" and "percent_change": how many published figures back to compare with.
     lookback: int = 0
+    # For "vs_average" and "below_high": how many published figures the average or high spans.
+    window: int = 0
     decimals: int = 2
     # Text placed after a number, for example " percentage points".
     unit: str = ""
 
     def __post_init__(self) -> None:
-        if (self.method == "level") != (self.lookback == 0):
+        windowed = self.method in _WINDOW_METHODS
+        changing = self.method in ("change", "percent_change")
+        if changing != (self.lookback > 0) or (self.lookback and windowed):
             raise ValueError("Only a change needs a lookback, and every change needs one.")
+        if windowed != (self.window > 0) or (self.window and not windowed):
+            raise ValueError("Only an average or a high needs a window, and each needs one.")
+        if windowed and self.window < 2:
+            raise ValueError("A window needs at least two figures.")
 
     @property
     def needed(self) -> int:
         """Observations that give a value and also the previous one."""
-        return self.lookback + 2
+        return (self.window if self.method in _WINDOW_METHODS else self.lookback + 1) + 1
 
 
 FRED_INDICATORS: Mapping[str, FredIndicator] = {
@@ -97,6 +108,32 @@ FRED_INDICATORS: Mapping[str, FredIndicator] = {
             lookback=13,
             unit="%",
         ),
+        # The S&P 500 index series is licensed by S&P Dow Jones Indices; FRED carries about ten
+        # years of it, which is plenty for a 200-day average. See the legal document.
+        FredIndicator(
+            "sp500_vs_50d",
+            "SP500",
+            "The S&P 500's distance from its 50-day average",
+            "vs_average",
+            window=50,
+            unit="%",
+        ),
+        FredIndicator(
+            "sp500_vs_200d",
+            "SP500",
+            "The S&P 500's distance from its 200-day average",
+            "vs_average",
+            window=200,
+            unit="%",
+        ),
+        FredIndicator(
+            "sp500_drawdown",
+            "SP500",
+            "The S&P 500's drop from its high of the past year",
+            "below_high",
+            window=252,
+            unit="%",
+        ),
     )
 }
 
@@ -116,6 +153,14 @@ def _measure(spec: FredIndicator, newest_first: tuple[Observation, ...], at: int
     latest = newest_first[at].value
     if spec.method == "level":
         return latest
+    if spec.method in _WINDOW_METHODS:
+        span = [o.value for o in newest_first[at : at + spec.window]]
+        reference = max(span) if spec.method == "below_high" else sum(span) / Decimal(len(span))
+        if reference == 0:
+            raise ConnectorError(
+                f"FRED sent a zero for {spec.series_id}, so a distance cannot be worked out."
+            )
+        return (latest - reference) / reference * 100
     earlier = newest_first[at + spec.lookback].value
     if spec.method == "change":
         return latest - earlier
