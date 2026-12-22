@@ -197,3 +197,25 @@ def test_the_command_prints_a_summary_and_reports_problems_plainly(
     assert main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "not available" in out and "Nothing was saved (dry run)." in out
+
+
+def test_the_summary_is_a_short_sentence_with_the_change_and_availability(
+    conn: sqlite3.Connection,
+) -> None:
+    add(conn, reading("vix_level", "volatility", 2), reading("hy_spread", "credit", 0))
+    first = score(conn).summary()
+    assert (
+        first == "Risk score for 21 Dec 2026: 50 out of 100, Elevated. 2 of 2 indicators available."
+    )
+    next_day = NOW + timedelta(days=1)
+    add(conn, reading("vix_level", "volatility", 2, as_of=next_day))
+    report = run_score(conn, load_settings(), clock=lambda: next_day, profile=profile())
+    assert "Elevated. No change since 21 Dec." in report.summary()
+
+
+def test_the_summary_gives_the_reason_when_there_is_no_total(conn: sqlite3.Connection) -> None:
+    summary = score(conn).summary()
+    assert summary.startswith(
+        "Risk score for 21 Dec 2026: not available. The score is not available yet"
+    )
+    assert summary.endswith(".") and not summary.endswith("..")
