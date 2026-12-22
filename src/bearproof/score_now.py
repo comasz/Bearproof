@@ -93,6 +93,19 @@ class ScoreReport:
                 lines.append(f"  {label}: {item.reason}")
         return sorted(lines)
 
+    def summary(self) -> str:
+        """The result in a sentence or two, for the report of a collection run."""
+        shown = self.record.shown_total
+        if shown is None:
+            reason = self.score.unavailable_reason or self.score.availability_label
+            return f"Risk score for {_day(self.day)}: not available. {reason}".rstrip(".") + "."
+        parts = [
+            f"Risk score for {_day(self.day)}: {shown} out of 100, {self.record.band}.",
+            self._change_line(),
+            f"{self.score.availability_label}.",
+        ]
+        return " ".join(p for p in parts if p)
+
     def text(self, now: datetime) -> str:
         when = format_as_of(now, self.timezone, now)
         out: list[str] = []
