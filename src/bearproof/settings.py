@@ -68,6 +68,8 @@ class ConnectorSettings:
     edgar_max_requests_per_second: int
     finnhub_max_requests_per_minute: int
     stooq_max_requests_per_minute: int
+    alphavantage_max_requests_per_minute: int
+    alphavantage_max_requests_per_day: int
     nbp_max_requests_per_minute: int
     fred_max_requests_per_minute: int
     cboe_max_requests_per_minute: int
@@ -143,6 +145,7 @@ class Secrets:
     telegram_chat_id: str = field(default="", repr=False)
     finnhub_api_key: str = field(default="", repr=False)
     fred_api_key: str = field(default="", repr=False)
+    alphavantage_api_key: str = field(default="", repr=False)
     edgar_contact_name: str = field(default="", repr=False)
     edgar_contact_email: str = field(default="", repr=False)
     openai_api_key: str = field(default="", repr=False)
@@ -317,6 +320,14 @@ def _validate(settings: Settings) -> None:
         )
     if c.stooq_max_requests_per_minute < 1:
         raise SettingsError("Setting 'connectors.stooq_max_requests_per_minute' must be 1 or more.")
+    if c.alphavantage_max_requests_per_minute < 1:
+        raise SettingsError(
+            "Setting 'connectors.alphavantage_max_requests_per_minute' must be 1 or more."
+        )
+    if c.alphavantage_max_requests_per_day < 1:
+        raise SettingsError(
+            "Setting 'connectors.alphavantage_max_requests_per_day' must be 1 or more."
+        )
     if c.nbp_max_requests_per_minute < 1:
         raise SettingsError("Setting 'connectors.nbp_max_requests_per_minute' must be 1 or more.")
     if not 1 <= c.fred_max_requests_per_minute <= 120:

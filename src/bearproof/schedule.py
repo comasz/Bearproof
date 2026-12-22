@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from bearproof.db.status import CollectorRun, RunStatusStore
@@ -71,6 +71,17 @@ def latest_slot(now: datetime, zone: ZoneInfo, at: time, delay: timedelta) -> da
         if slot <= now:
             return slot.astimezone(UTC)
     raise AssertionError("a weekday slot always exists within eight days")  # pragma: no cover
+
+
+def latest_close_day(exchange_code: str, now: datetime, delay: timedelta) -> date:
+    """The local date of the newest close that ``now`` is far enough past to have a price for.
+
+    That is the day of the latest weekday scheduled price check of the exchange: before
+    today's check it is the previous weekday. Holidays are not modelled.
+    """
+    exchange = get_exchange(exchange_code)
+    zone = ZoneInfo(exchange.timezone)
+    return latest_slot(now, zone, exchange.close, delay).astimezone(zone).date()
 
 
 def is_due(

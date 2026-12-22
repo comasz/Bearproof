@@ -86,6 +86,9 @@ def test_secrets_come_from_environment_and_are_not_in_repr() -> None:
     assert secrets.finnhub_api_key == "dummy-value"
     assert secrets.fred_api_key == ""
     assert "dummy-value" not in repr(secrets)
+    both = load_secrets({"BEARPROOF_ALPHAVANTAGE_API_KEY": "dummy-av-value"})
+    assert both.alphavantage_api_key == "dummy-av-value"
+    assert "dummy-av-value" not in repr(both)
     assert secrets.database_url == "sqlite:///data/bearproof.db"
 
 
@@ -94,6 +97,8 @@ def test_secrets_come_from_environment_and_are_not_in_repr() -> None:
     [
         "[connectors]\nstooq_max_requests_per_minute = 0\n",
         "[connectors]\nnbp_max_requests_per_minute = 0\n",
+        "[connectors]\nalphavantage_max_requests_per_minute = 0\n",
+        "[connectors]\nalphavantage_max_requests_per_day = 0\n",
         "[connectors]\nfred_max_requests_per_minute = 0\n",
         "[connectors]\nfred_max_requests_per_minute = 121\n",
         "[connectors]\ncboe_max_requests_per_minute = 0\n",
@@ -113,6 +118,8 @@ def test_connector_limits_rejected(tmp_path: Path, text: str) -> None:
 def test_connector_defaults() -> None:
     c = load_settings(None).connectors
     assert c.stooq_max_requests_per_minute == 20
+    assert c.alphavantage_max_requests_per_minute == 5
+    assert c.alphavantage_max_requests_per_day == 25
     assert c.max_retries == 3
 
 

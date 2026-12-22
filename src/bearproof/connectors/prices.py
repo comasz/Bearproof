@@ -1,4 +1,4 @@
-"""Price connectors: Finnhub (US quotes) and Stooq (daily bars for other exchanges).
+"""Price connectors: Finnhub (US quotes) and Stooq (daily bars for Warsaw).
 
 Each client turns one listing into a ``Quote`` or raises ``ConnectorError`` with a
 plain-language reason. Raw responses go to an optional sink before anything is parsed, so
@@ -59,7 +59,7 @@ class PriceProvider(Protocol):
     def fetch(self, listing: Listing, now: datetime) -> Quote: ...
 
 
-def _decimal(text: str, what: str, source: str) -> Decimal:
+def parse_decimal(text: str, what: str, source: str) -> Decimal:
     try:
         value = Decimal(text.strip())
     except InvalidOperation:
@@ -127,10 +127,10 @@ class FinnhubClient:
             or isinstance(stamp, bool)
         ):
             raise unreadable
-        price = _decimal(str(current), "price", self.name)
+        price = parse_decimal(str(current), "price", self.name)
         if price == 0 or stamp <= 0:
             raise ConnectorError(f"Finnhub has no price for {listing.ticker}.")
-        prev = _decimal(str(previous), "previous close", self.name) if previous else None
+        prev = parse_decimal(str(previous), "previous close", self.name) if previous else None
         try:
             as_of = datetime.fromtimestamp(stamp, UTC)
         except (OverflowError, OSError, ValueError):
@@ -152,8 +152,6 @@ _STOOQ_SUFFIX = {
     "NASDAQ": ".us",
     "ARCA": ".us",
     "GPW": ".pl",
-    "XETRA": ".de",
-    "LSE": ".uk",
 }
 
 
@@ -220,11 +218,13 @@ class StooqClient:
         except ValueError:
             raise ConnectorError("Stooq sent a date we could not read.") from None
         day, last = bars[-1]
-        price = _decimal(last["Close"], "price", self.name)
+        price = parse_decimal(last["Close"], "price", self.name)
         if price == 0:
             raise ConnectorError(f"Stooq has no price for {listing.ticker}.")
         previous = (
-            _decimal(bars[-2][1]["Close"], "previous close", self.name) if len(bars) > 1 else None
+            parse_decimal(bars[-2][1]["Close"], "previous close", self.name)
+            if len(bars) > 1
+            else None
         )
         volume_text = (last.get("Volume") or "").strip()
         volume = int(Decimal(volume_text)) if volume_text.replace(".", "", 1).isdigit() else None

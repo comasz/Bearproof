@@ -26,10 +26,12 @@ import sys
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bearproof.asof import format_as_of
+from bearproof.connectors.alphavantage import NAME as ALPHAVANTAGE_NAME
+from bearproof.connectors.alphavantage import AlphaVantageClient
 from bearproof.connectors.cboe import CboeClient
 from bearproof.connectors.cboe_indicators import CBOE_INDICATORS
 from bearproof.connectors.cboe_service import CboeReport, CboeService
@@ -47,7 +49,13 @@ from bearproof.connectors.http import (
     UrllibTransport,
 )
 from bearproof.connectors.price_service import PriceResult, PriceService, RefreshReport
-from bearproof.connectors.prices import US_EXCHANGES, FinnhubClient, PriceProvider, StooqClient
+from bearproof.connectors.prices import (
+    US_EXCHANGES,
+    FinnhubClient,
+    PriceProvider,
+    Quote,
+    StooqClient,
+)
 from bearproof.db import DatabaseError, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
@@ -62,6 +70,7 @@ from bearproof.schedule import (
     PRICES_PREFIX,
     due_collectors,
     exchange_of,
+    latest_close_day,
     prices_collector,
 )
 from bearproof.settings import Secrets, Settings, SettingsError, load_secrets, load_settings
@@ -69,6 +78,9 @@ from bearproof.tickers import EXCHANGES, Listing
 
 FINNHUB_KEY_NAME = "BEARPROOF_FINNHUB_API_KEY"
 FRED_KEY_NAME = "BEARPROOF_FRED_API_KEY"
+ALPHAVANTAGE_KEY_NAME = "BEARPROOF_ALPHAVANTAGE_API_KEY"
+# Exchanges whose end-of-day prices come from Alpha Vantage.
+ALPHAVANTAGE_EXCHANGES = frozenset({"TSX", "LSE", "XETRA"})
 
 # Reads the owner's private indicator profile (``None`` when there is none).
 ProfileLoader = Callable[[], Profile | None]
@@ -210,6 +222,41 @@ def build_http(
     )
 
 
+def _alphavantage_key_missing() -> Message:
+    return Message(
+        f"The key called {ALPHAVANTAGE_KEY_NAME} is not set.",
+        "Prices for holdings in Toronto, London and Xetra are not fetched; the last price "
+        "you entered by hand stays in use.",
+        f"Add {ALPHAVANTAGE_KEY_NAME} to your .env file and restart, or enter these prices "
+        "by hand.",
+    )
+
+
+def _alphavantage_client(
+    http: HttpClient, key: str, store: PriceStore, settings: Settings
+) -> AlphaVantageClient:
+    """The Alpha Vantage client with its daily allowance and its "already have it" check."""
+    per_day = settings.connectors.alphavantage_max_requests_per_day
+    delay = timedelta(minutes=settings.schedule.prices_after_close_minutes)
+
+    def requests_left(now: datetime) -> int:
+        return per_day - store.raw_count_since(ALPHAVANTAGE_NAME, now - timedelta(days=1))
+
+    def saved_close(listing: Listing, now: datetime) -> Quote | None:
+        saved = store.latest(listing.ticker, listing.exchange)
+        if (
+            saved is not None
+            and saved.source == ALPHAVANTAGE_NAME
+            and saved.as_of.date() >= latest_close_day(listing.exchange, now, delay)
+        ):
+            return saved
+        return None
+
+    return AlphaVantageClient(
+        http, key, store.save_raw, requests_left=requests_left, current=saved_close
+    )
+
+
 def _unexpected(step: str, exc: Exception) -> Message:
     return Message(
         f"{step} stopped because of an unexpected problem ({type(exc).__name__}).",
@@ -307,6 +354,10 @@ def run_fetch(
             and any(x.exchange in US_EXCHANGES for x in listings)
         ):
             notes.append(missing_key(FINNHUB_KEY_NAME))
+        if not secrets.alphavantage_api_key and any(
+            x.exchange in ALPHAVANTAGE_EXCHANGES for x in listings
+        ):
+            notes.append(_alphavantage_key_missing())
         providers: list[PriceProvider] = [
             FinnhubClient(
                 build_http(
@@ -314,6 +365,17 @@ def run_fetch(
                 ),
                 secrets.finnhub_api_key,
                 prices_store.save_raw,
+            ),
+            _alphavantage_client(
+                build_http(
+                    transport,
+                    settings,
+                    settings.connectors.alphavantage_max_requests_per_minute,
+                    sleep,
+                ),
+                secrets.alphavantage_api_key,
+                prices_store,
+                settings,
             ),
             StooqClient(
                 build_http(
