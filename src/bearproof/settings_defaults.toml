@@ -47,6 +47,11 @@ edgar_max_requests_per_second = 10
 finnhub_max_requests_per_minute = 60
 # Requests per minute for Stooq. Keep this low: it is a free service run for individuals.
 stooq_max_requests_per_minute = 20
+# Alpha Vantage (end-of-day prices for Toronto, London and Xetra). The free key is reported to
+# allow 25 requests a day; check alphavantage.co/support before raising these. The daily number
+# counts the requests of the last 24 hours, and once it is used up the remaining prices wait.
+alphavantage_max_requests_per_minute = 5
+alphavantage_max_requests_per_day = 25
 # Requests per minute for the National Bank of Poland exchange-rate service.
 nbp_max_requests_per_minute = 20
 # Requests per minute for FRED. FRED's own limit is 120; stay well under it.

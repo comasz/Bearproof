@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from bearproof.connectors.http import ConnectorError
@@ -144,3 +144,17 @@ def test_store_round_trip_and_raw_responses() -> None:
     assert store.latest("ABC", "NYSE") is None
     store.save_raw("Finnhub", "quote ABC", 200, "{}", NOW)
     assert store.raw_count() == 1 and store.raw_count("Stooq") == 0
+
+
+def test_raw_answers_are_counted_from_a_moment_on_per_source() -> None:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    store = PriceStore(conn)
+    day = timedelta(days=1)
+    store.save_raw("Alpha Vantage", "daily ABC.LON", 200, "{}", NOW - day - timedelta(minutes=1))
+    store.save_raw("Alpha Vantage", "daily ABC.LON", 200, "{}", NOW - day)
+    store.save_raw("Alpha Vantage", "daily DEF.TRT", 200, "{}", NOW)
+    store.save_raw("Finnhub", "quote ABC", 200, "{}", NOW)
+    assert store.raw_count_since("Alpha Vantage", NOW - day) == 2
+    assert store.raw_count_since("Alpha Vantage", NOW + timedelta(seconds=1)) == 0
+    assert store.raw_count_since("Finnhub", NOW - day) == 1

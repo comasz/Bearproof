@@ -86,3 +86,15 @@ class PriceStore:
                 "SELECT COUNT(*) FROM raw_responses WHERE source = ?", (source,)
             ).fetchone()
         return int(row[0])
+
+    def raw_count_since(self, source: str, since: datetime) -> int:
+        """How many raw answers from ``source`` were saved at or after ``since``.
+
+        Each request to a provider leaves one raw answer, so this is how a daily allowance
+        is counted without a table of its own.
+        """
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM raw_responses WHERE source = ? AND fetched_at >= ?",
+            (source, _stamp(since)),
+        ).fetchone()
+        return int(row[0])
