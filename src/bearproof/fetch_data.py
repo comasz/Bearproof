@@ -68,11 +68,13 @@ from bearproof.schedule import (
     FRED_COLLECTOR,
     FX_COLLECTOR,
     PRICES_PREFIX,
+    SCORE_COLLECTOR,
     due_collectors,
     exchange_of,
     latest_close_day,
     prices_collector,
 )
+from bearproof.score_now import ScoreReport, run_score
 from bearproof.settings import Secrets, Settings, SettingsError, load_secrets, load_settings
 from bearproof.tickers import EXCHANGES, Listing
 
@@ -95,6 +97,7 @@ class FetchReport:
     fx: FxReport | None = None
     fred: FredReport | None = None
     cboe: CboeReport | None = None
+    score: ScoreReport | None = None
     # Setup notes and unexpected failures that belong to no single holding.
     notes: tuple[Message, ...] = ()
     # True when a step crashed for a reason we did not anticipate.
@@ -105,6 +108,7 @@ class FetchReport:
     ran_fx: bool = True
     ran_fred: bool = False
     ran_cboe: bool = False
+    ran_score: bool = False
 
     def text(self) -> str:
         lines: list[str] = []
@@ -118,6 +122,8 @@ class FetchReport:
             )
         if self.ran_cboe:
             lines += ([""] if lines else []) + _indicator_lines("Volatility", "Cboe", self.cboe)
+        if self.ran_score:
+            lines += ([""] if lines else []) + self._score_lines()
         for note in self.notes:
             lines += ["", note.text()]
         return "\n".join(lines).strip() + "\n"
@@ -150,6 +156,11 @@ class FetchReport:
                 "Edit the holding to use a supported exchange."
             )
         return lines
+
+    def _score_lines(self) -> list[str]:
+        if self.score is None:
+            return ["Risk score", "  Not worked out this time (see below)."]
+        return ["Risk score", "  " + self.score.summary()]
 
     def _fx_lines(self) -> list[str]:
         lines = ["Exchange rates"]
@@ -295,6 +306,12 @@ def _fred_outcome(fred: FredReport) -> tuple[Outcome, str]:
 def _cboe_outcome(cboe: CboeReport) -> tuple[Outcome, str]:
     outcome: Outcome = "ok" if cboe.updated == len(cboe.results) else "problem"
     return outcome, f"{cboe.updated} of {len(cboe.results)} indicators are up to date."
+
+
+def _score_outcome(report: ScoreReport) -> tuple[Outcome, str]:
+    if report.record.shown_total is None:
+        return "problem", report.summary()
+    return "ok", report.summary()
 
 
 def risk_setup(settings: Settings, profile: ProfileLoader) -> RiskSetup:
@@ -508,12 +525,32 @@ def run_fetch(
                 CollectorRun(CBOE_COLLECTOR, started, clock(), cboe_outcome, cboe_summary)
             )
 
+    # The score reads only stored readings, so it follows any run that touched the indicators.
+    score: ScoreReport | None = None
+    run_score_step = setup is not None and (run_fred or run_cboe)
+    if run_score_step:
+        started = clock()
+        score_outcome: Outcome = "failed"
+        score_summary = "The risk score stopped because of an unexpected problem."
+        try:
+            score = run_score(conn, settings, clock=clock, profile=profile)
+        except (SettingsError, ProfileError) as exc:
+            notes.append(Message(str(exc), "No risk score was worked out this time."))
+            failed = True
+        except Exception as exc:
+            notes.append(_unexpected("The risk score", exc))
+            failed = True
+        else:
+            score_outcome, score_summary = _score_outcome(score)
+        status.record(CollectorRun(SCORE_COLLECTOR, started, clock(), score_outcome, score_summary))
+
     return FetchReport(
         len(listings),
         prices,
         fx,
         fred,
         cboe,
+        score,
         tuple(notes),
         failed,
         tuple(skipped),
@@ -521,6 +558,7 @@ def run_fetch(
         run_fx,
         run_fred,
         run_cboe,
+        run_score_step,
     )
 
 
@@ -530,6 +568,8 @@ def _collector_name(collector: str) -> str:
         return "Economy and credit"
     if collector == CBOE_COLLECTOR:
         return "Volatility"
+    if collector == SCORE_COLLECTOR:
+        return "Risk score"
     return "Exchange rates" if exchange is None else f"Prices ({exchange})"
 
 

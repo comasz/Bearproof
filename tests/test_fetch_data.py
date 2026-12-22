@@ -12,6 +12,7 @@ from bearproof.db import Holding, HoldingsRepository, connect, migrate
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
+from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.db.status import CollectorRun, RunStatusStore
 from bearproof.fetch_data import listings_from_holdings, run_due, run_fetch
 from bearproof.risk.profile import Profile, ProfileError, parse_profile
@@ -562,7 +563,7 @@ def test_due_run_includes_fred_once_a_key_is_set() -> None:
     report, text = due(conn, FakeTransport(router=router()), NOW, secrets, profile)
     assert report is not None and report.ran_fred
     assert "1 of 1 indicators are up to date." in text
-    assert outcomes(conn) == {"fred": "ok", "fx": "ok"}
+    assert outcomes(conn) == {"fred": "ok", "fx": "ok", "score": "problem"}
 
     again = FakeTransport(router=router())
     report, text = due(conn, again, NOW + timedelta(minutes=10), secrets, profile)
@@ -605,13 +606,14 @@ def run_cboe(
     only=None,
     settings=None,
     secrets: Secrets | None = None,
+    now: datetime = NOW,
 ):
     return run_fetch(
         conn,
         settings or load_settings(),
         secrets or Secrets(finnhub_api_key=KEY),
         transport,
-        clock=lambda: NOW,
+        clock=lambda: now,
         sleep=FakeClock().sleep,
         only=only,
         profile=profile or profile_with("vix_level", "vix_vs_vix3m"),
@@ -759,7 +761,7 @@ def test_both_indicator_sources_run_in_one_pass_in_order() -> None:
     text = report.text()
     assert text.index("Exchange rates") < text.index("Economy and credit")
     assert text.index("Economy and credit") < text.index("Volatility")
-    assert outcomes(conn) == {"fx": "ok", "fred": "ok", "cboe": "ok"}
+    assert outcomes(conn) == {"fx": "ok", "fred": "ok", "cboe": "ok", "score": "problem"}
 
 
 def test_due_run_includes_cboe_without_any_key_then_has_nothing_to_do() -> None:
@@ -769,7 +771,7 @@ def test_due_run_includes_cboe_without_any_key_then_has_nothing_to_do() -> None:
     report, text = due(conn, FakeTransport(router=router()), now, Secrets(), profile)
     assert report is not None and report.ran_cboe
     assert "1 of 1 indicators are up to date." in text
-    assert outcomes(conn) == {"cboe": "ok", "fx": "ok"}
+    assert outcomes(conn) == {"cboe": "ok", "fx": "ok", "score": "problem"}
 
     again = FakeTransport(router=router())
     report, text = due(conn, again, now + timedelta(minutes=10), Secrets(), profile)
@@ -1010,3 +1012,126 @@ def test_due_run_fetches_london_prices_after_the_close_and_then_waits() -> None:
     again = FakeTransport(router=router())
     report, text = due(conn, again, evening + timedelta(minutes=10), secrets)
     assert report is None and again.calls == []
+
+
+# --- the risk score after the indicator collectors ---
+
+
+def volatility_only(*kept: str):
+    """A profile where only the volatility group carries weight, so the score has a total."""
+    gone = sorted((set(FRED_INDICATORS) | set(CBOE_INDICATORS)) - set(kept))
+    groups = list(load_settings().risk.weights)
+    text = (
+        "remove_indicators = ["
+        + ", ".join(f'"{name}"' for name in gone)
+        + "]\n[weights]\n"
+        + "\n".join(f"{g} = {100 if g == 'volatility' else 0}" for g in groups)
+        + "\n"
+    )
+    return lambda: parse_profile(text, "a test profile")
+
+
+def saved_days(conn) -> list[date]:
+    return [
+        score.day for score in RiskHistoryStore(conn).between(date(2026, 1, 1), date(2026, 12, 31))
+    ]
+
+
+def test_the_score_is_worked_out_and_kept_after_the_indicators() -> None:
+    conn = setup()
+    # The made-up Cboe closes end on 3 December, so the readings are still current on the 4th.
+    day = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)
+    report = run_cboe(
+        conn, FakeTransport(router=router()), profile=volatility_only("vix_level"), now=day
+    )
+    assert report.ran_score and report.score is not None and not report.failed
+    text = report.text()
+    assert text.index("Volatility") < text.index("Risk score")
+    assert (
+        "Risk score for 4 Dec 2026: 50 out of 100, Elevated. 1 of 1 indicators available." in text
+    )
+    record = RunStatusStore(conn).last_run("score")
+    assert record is not None and record.outcome == "ok"
+    assert record.summary.startswith("Risk score for 4 Dec 2026: ")
+    assert saved_days(conn) == [date(2026, 12, 4)]
+
+
+def test_a_score_with_too_little_data_is_a_problem_not_a_failure() -> None:
+    conn = setup()
+    report = run_cboe(conn, FakeTransport(router=router()), profile=profile_with("vix_level"))
+    assert report.ran_score and not report.failed
+    record = RunStatusStore(conn).last_run("score")
+    assert record is not None and record.outcome == "problem"
+    assert "not available" in record.summary
+    assert "Risk score for 8 Dec 2026: not available." in report.text()
+
+
+def test_no_score_is_worked_out_when_no_indicator_collector_ran() -> None:
+    conn = setup(ABC)
+    report = run(conn, FakeTransport(router=router()))
+    assert not report.ran_score and report.score is None
+    assert "Risk score" not in report.text()
+    assert "score" not in outcomes(conn)
+    assert saved_days(conn) == []
+
+    report = run_cboe(conn, FakeTransport(router=router()), only={"fx"})
+    assert not report.ran_score
+    assert "score" not in outcomes(conn)
+
+
+def test_a_profile_that_expects_no_indicator_source_leaves_the_score_alone() -> None:
+    conn = setup()
+    report = run_cboe(conn, FakeTransport(router=router()), profile=WITHOUT_FRED)
+    assert not report.ran_score
+    assert "score" not in outcomes(conn)
+
+
+def test_an_unusable_profile_is_reported_once_and_no_score_is_attempted() -> None:
+    conn = setup()
+
+    def broken() -> Profile | None:
+        raise ProfileError("The profile 'profile.toml' could not be read: bad line.")
+
+    report = run_cboe(conn, FakeTransport(router=router()), profile=broken)
+    assert not report.ran_score
+    assert "score" not in outcomes(conn)
+    assert report.text().count("bad line.") == 1
+
+
+def test_a_score_that_crashes_is_reported_and_leaves_a_failed_record(monkeypatch) -> None:
+    from bearproof import fetch_data
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(fetch_data, "run_score", boom)
+    conn = setup()
+    report = run_cboe(conn, FakeTransport(router=router()), profile=volatility_only("vix_level"))
+    text = report.text()
+    assert report.failed and report.score is None
+    assert "The risk score stopped because of an unexpected problem (RuntimeError)." in text
+    assert "secret detail" not in text
+    assert "Not worked out this time" in text
+    assert outcomes(conn)["score"] == "failed"
+    assert outcomes(conn)["cboe"] == "ok"
+
+
+def test_a_later_scheduled_run_updates_the_same_day_and_does_not_double_it() -> None:
+    conn = setup()
+    now = datetime(2026, 12, 8, 23, 0, tzinfo=UTC)
+    profile = volatility_only("vix_level")
+    report, _ = due(conn, FakeTransport(router=router()), now, Secrets(), profile)
+    assert report is not None and report.ran_score
+    assert len(saved_days(conn)) == 1
+    again = FakeTransport(router=router())
+    report, text = due(conn, again, now + timedelta(minutes=10), Secrets(), profile)
+    assert report is None and again.calls == []  # the score is not a collector of its own
+    assert "Risk score: " in text
+    assert len(saved_days(conn)) == 1
+
+
+def test_the_score_is_not_run_when_only_prices_are_due() -> None:
+    conn = setup(ABC)
+    RunStatusStore(conn)  # no earlier runs: prices and rates are due, no indicator step applies
+    report, _ = due(conn, FakeTransport(router=router()), NOW)
+    assert report is not None and not report.ran_score

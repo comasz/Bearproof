@@ -28,6 +28,8 @@ from bearproof.tickers import get_exchange
 FX_COLLECTOR = "fx"
 FRED_COLLECTOR = "fred"
 CBOE_COLLECTOR = "cboe"
+# Not scheduled on its own: the score is worked out after an indicator collector has run.
+SCORE_COLLECTOR = "score"
 PRICES_PREFIX = "prices:"
 # The National Bank of Poland publishes in Warsaw time, whatever zone the owner uses.
 NBP_TIMEZONE = "Europe/Warsaw"
