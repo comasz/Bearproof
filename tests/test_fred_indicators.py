@@ -162,3 +162,107 @@ def test_a_change_needs_a_lookback_and_a_level_does_not() -> None:
         FredIndicator("x", "ABC", "X", "change")
     with pytest.raises(ValueError):
         FredIndicator("x", "ABC", "X", "level", lookback=3)
+
+
+def spread_of_days(*values: str) -> FredSeries:
+    return series("SP500", *values)
+
+
+def test_distance_from_the_average_uses_the_newest_window_and_the_one_before_it() -> None:
+    spec = FredIndicator(
+        "t", "SP500", "The index's distance from its average", "vs_average", window=4, unit="%"
+    )
+    # Newest first: average of 96,100,104,100 is 100, so 96 is 4% below it.
+    reading = reading_from_series(
+        spec,
+        spread_of_days("96", "100", "104", "100", "110"),
+        Threshold("lower_is_worse", 0.0, -5.0),
+        "market_trend",
+    )
+    assert reading.value == pytest.approx(-4.0)
+    assert reading.score == 1
+    # Previous day: 100 against the average of 100,104,100,110 (103.5).
+    assert reading.previous_value == pytest.approx((100 - 103.5) / 103.5 * 100)
+    assert reading.note == (
+        "The index's distance from its average is -4.00%, at or below its watch level of +0.00%."
+    )
+
+
+def test_drop_from_the_high_is_zero_at_a_new_high_and_negative_below() -> None:
+    spec = FRED_INDICATORS["sp500_drawdown"]
+    flat = ["100"] * 251
+    at_high = reading_from_series(
+        spec,
+        series("SP500", "105", *flat, "100"),
+        Threshold("lower_is_worse", -5.0, -10.0),
+        "market_trend",
+    )
+    assert at_high.value == 0.0
+    assert at_high.score == 0
+    off = reading_from_series(
+        spec,
+        series("SP500", "90", "100", *["95"] * 250, "95"),
+        Threshold("lower_is_worse", -5.0, -10.0),
+        "market_trend",
+    )
+    assert off.value == pytest.approx(-10.0)
+    assert off.score == 2
+
+
+def test_a_high_older_than_the_window_is_not_counted() -> None:
+    spec = FredIndicator("t", "SP500", "The index's drop", "below_high", window=3, unit="%")
+    # The 200 is the fourth newest figure, outside a window of three.
+    reading = reading_from_series(
+        spec,
+        spread_of_days("90", "95", "100", "200"),
+        Threshold("lower_is_worse", -5.0, -10.0),
+        "market_trend",
+    )
+    assert reading.value == pytest.approx(-10.0)
+
+
+def test_the_previous_value_is_left_out_when_there_is_one_figure_too_few() -> None:
+    spec = FredIndicator("t", "SP500", "The index's distance", "vs_average", window=3, unit="%")
+    reading = reading_from_series(
+        spec,
+        spread_of_days("99", "100", "101"),
+        Threshold("lower_is_worse", 0.0, -5.0),
+        "market_trend",
+    )
+    assert reading.previous_value is None
+    assert reading.value == pytest.approx(-1.0)
+
+
+def test_too_little_history_for_the_window_is_explained() -> None:
+    spec = FRED_INDICATORS["sp500_vs_200d"]
+    with pytest.raises(ConnectorError, match="too little history"):
+        reading_from_series(
+            spec,
+            series("SP500", *["100"] * 199),
+            Threshold("lower_is_worse", 0.0, -8.0),
+            "market_trend",
+        )
+
+
+def test_a_zero_average_is_refused_not_divided_by() -> None:
+    spec = FredIndicator("t", "SP500", "The index's distance", "vs_average", window=2, unit="%")
+    with pytest.raises(ConnectorError, match="zero"):
+        reading_from_series(
+            spec, spread_of_days("1", "-1"), Threshold("lower_is_worse", 0.0, -5.0), "market_trend"
+        )
+
+
+def test_the_three_trend_indicators_share_one_request_for_enough_history() -> None:
+    wanted = series_needed(["sp500_vs_50d", "sp500_vs_200d", "sp500_drawdown"])
+    assert wanted == {"SP500": 253}
+
+
+def test_a_window_needs_at_least_two_figures_and_only_window_methods_have_one() -> None:
+    with pytest.raises(ValueError):
+        FredIndicator("x", "ABC", "X", "vs_average")
+    with pytest.raises(ValueError):
+        FredIndicator("x", "ABC", "X", "vs_average", window=1)
+    with pytest.raises(ValueError):
+        FredIndicator("x", "ABC", "X", "level", window=5)
+    with pytest.raises(ValueError):
+        FredIndicator("x", "ABC", "X", "below_high", window=5, lookback=2)
