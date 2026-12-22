@@ -174,3 +174,46 @@ def test_nothing_to_do_when_no_fred_indicator_is_expected(conn: sqlite3.Connecti
     transport = FakeTransport(queue=[])
     report = service(conn, transport).refresh({"vix_level": "volatility"}, LEVELS)
     assert report.results == () and transport.calls == []
+
+
+def test_the_trend_indicators_come_from_one_request_for_the_index(
+    conn: sqlite3.Connection,
+) -> None:
+    from datetime import date, timedelta
+
+    # 260 made-up daily closes rising by one point a day, newest first.
+    newest = date(2026, 12, 17)
+    rows = tuple(
+        ((newest - timedelta(days=i)).isoformat(), str(1000 + 260 - i)) for i in range(260)
+    )
+    transport = FakeTransport(router=router({"SP500": ok(observations(*rows))}))
+    expected = {
+        "sp500_vs_50d": "market_trend",
+        "sp500_vs_200d": "market_trend",
+        "sp500_drawdown": "market_trend",
+    }
+    report = service(conn, transport).refresh(expected, LEVELS)
+    assert len(transport.calls) == 1
+    assert int(transport.calls[0].params["limit"]) >= 253
+    assert report.updated == 3
+    store = ReadingStore(conn)
+    drawdown = store.latest("sp500_drawdown")
+    assert drawdown is not None and drawdown.value == 0.0 and drawdown.score == 0
+    trend = store.latest("sp500_vs_200d")
+    assert trend is not None and trend.value > 0 and trend.score == 0
+    assert trend.group == "market_trend"
+    assert trend.source_url == "https://fred.stlouisfed.org/series/SP500"
+
+
+def test_a_short_index_history_leaves_out_only_the_indicators_that_need_more(
+    conn: sqlite3.Connection,
+) -> None:
+    rows = tuple((f"2026-{12 - i // 28}-{28 - i % 28:02d}", "100") for i in range(60))
+    transport = FakeTransport(router=router({"SP500": ok(observations(*rows))}))
+    expected = {"sp500_vs_50d": "market_trend", "sp500_vs_200d": "market_trend"}
+    report = service(conn, transport).refresh(expected, LEVELS)
+    by_id = {r.indicator_id: r for r in report.results}
+    assert by_id["sp500_vs_50d"].reading is not None
+    problem = by_id["sp500_vs_200d"].problem
+    assert by_id["sp500_vs_200d"].reading is None
+    assert problem is not None and "too little history" in problem.what
