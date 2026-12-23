@@ -160,6 +160,14 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - A profile or settings problem is explained in plain words, nothing is saved, and the exit code is 1.
 - `task fetch-data` and `task fetch-due` run the same scoring after any step that refreshed FRED or Cboe indicators, so the history is filled without a separate task. The report gets a "Risk score" section with the one-line summary (score and band, change since the last scored day, "X of N indicators available", or the reason there is no total), and a "Risk score" run record is written: "all updated" when the day has a total, "finished with problems" when it was kept as a gap, "did not complete" when the step stopped unexpectedly. It is not a scheduled collector of its own; it is skipped when the profile cannot be read (that is reported once) or when only prices and exchange rates ran. It uses only stored readings and never touches an order.
 
+**Risk score history chart (implemented):**
+
+- The overview has a collapsed "Risk score history" panel under Details. It draws the stored daily totals as a line over the five bands, shaded as horizontal zones with the band word written in each zone. The vertical scale is always 0 to 100, with the first score of each band marked on it.
+- Three buttons choose the range: 1 month (30 days), 3 months (91 days, the default) and 1 year (365 days), each ending today in the owner's time zone. They are plain links (`/?range=1m`, `3m`, `1y`) that reload the page with the panel open; an unknown value is ignored and the default is used. No scripts are involved.
+- The line shows the whole-number total as it appears on the banner. It joins days that are up to four calendar days apart, so a weekend or a long weekend does not break it. A day that was kept without a total is drawn as a gap, with its reason shown on hover, and the line is not joined across it. A longer absence of stored days also leaves a gap. The newest point, and any point with no neighbour, is marked.
+- Nothing is shown by colour alone: the picture has a title and a text description, a sentence under it gives the latest score and band, the lowest and highest score and how many days had no score, and a collapsed table lists every day, newest first, with its score and band or the reason it has none.
+- It reads only the stored score history. With nothing kept for the range it says so instead of drawing an empty chart. The VIX and credit spread charts are not drawn yet, and a second line for portfolio value is not added yet.
+
 **Indicator set and private profiles (implemented):**
 
 - The built-in indicators and their groups are listed in one place (the indicator catalogue). They are the example indicators in the table above, split into 28 named indicators, and they decide what "N" is in "X of N indicators available".
