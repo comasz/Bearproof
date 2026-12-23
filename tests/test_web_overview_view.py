@@ -175,8 +175,8 @@ def test_congress_is_off_without_a_notice_and_on_with_one() -> None:
 
 def test_details_panels_start_collapsed() -> None:
     html = render()
-    assert html.count("<details>") == 3
-    assert "<details open" not in html
+    assert html.count("<details") == 4
+    assert "<details open" not in html and '<details id="history" open' not in html
 
 
 def test_briefing_links_every_source_and_refuses_unsafe_addresses() -> None:

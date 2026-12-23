@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
+from bearproof.web.history_chart import HistoryChart
 from bearproof.web.overview import OverviewData
 from bearproof.web.overview_view import render_overview
 
@@ -74,6 +75,8 @@ def overview_page(
     now: datetime,
     timezone: str,
     notice: str | None = None,
+    history: HistoryChart | None = None,
+    open_history: bool = False,
 ) -> str:
     body = (
         '<header class="bar"><strong>Bearproof</strong>\n'
@@ -83,7 +86,7 @@ def overview_page(
         "</form></header>\n"
         '<main class="wide">\n<h1>Overview</h1>\n'
         f"{_notice(notice, info=True)}"
-        f"{render_overview(data, now, timezone)}\n</main>"
+        f"{render_overview(data, now, timezone, history, open_history)}\n</main>"
     )
     return _page("Overview", body)
 

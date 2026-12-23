@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import resources
 from typing import TypeVar
 from urllib.parse import parse_qs, urlsplit
@@ -28,9 +28,11 @@ from bearproof.auth.service import LoginResult, LoginService, LoginStatus, csrf_
 from bearproof.db.auth import AuthStore
 from bearproof.db.connection import connect
 from bearproof.db.migrations import migrate
+from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.messages import Message
 from bearproof.settings import Settings
 from bearproof.web import pages
+from bearproof.web.history_chart import RANGES, HistoryChart, build_history, range_key
 from bearproof.web.sample import sample_overview
 
 Clock = Callable[[], datetime]
@@ -282,7 +284,34 @@ class WebApp:
         now = self.clock()
         settings = self.settings
         data = sample_overview(now, settings.general.base_currency, settings.congress.enabled)
-        return self._page(pages.overview_page(signed_in[1], data, now, settings.general.timezone))
+        picked = request.query_params.get("range")
+        history = await self._history(range_key(picked), now)
+        html = pages.overview_page(
+            signed_in[1],
+            data,
+            now,
+            settings.general.timezone,
+            history=history,
+            open_history=picked is not None,
+        )
+        return self._page(html)
+
+    async def _history(self, key: str, now: datetime) -> HistoryChart:
+        """The stored daily scores of the chosen range, ending on today in the owner's zone."""
+        today = now.astimezone(ZoneInfo(self.settings.general.timezone)).date()
+        start = today - timedelta(days=RANGES[key][1] - 1)
+        levels = self.settings.risk.bands
+        url = self.database_url
+
+        def job() -> HistoryChart:
+            conn = connect(url)
+            try:
+                days = RiskHistoryStore(conn).between(start, today)
+            finally:
+                conn.close()
+            return build_history(days, levels, today, key)
+
+        return await run_in_threadpool(job)
 
     async def logout(self, request: Request) -> Response:
         form = await self._post_form(request)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,8 @@ from bearproof.auth import totp
 from bearproof.auth.service import Enrolment, LoginService
 from bearproof.db.auth import AuthStore
 from bearproof.db.connection import connect
+from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.risk.history import DailyScore, GroupDay
 from bearproof.settings import Settings, load_settings
 from bearproof.web import pages
 from bearproof.web.app import create_app
@@ -430,3 +432,75 @@ class TestPages:
             body = site.client.get(path).text
             assert "http://" not in body and "https://" not in body
             assert "<script" not in body
+
+
+def keep_day(site: Site, day: date, total: int | None, band: str | None = None) -> None:
+    """Keep one made-up day of score history in the site's database."""
+    groups = () if total is None else (GroupDay("trend", 100.0, float(total), total, 1.0, 1, 1),)
+    record = DailyScore(
+        day=day,
+        total=None if total is None else float(total),
+        shown_total=total,
+        band=band,
+        available=1,
+        expected=1,
+        covered_weight_percent=100.0,
+        unavailable_reason=None if total is not None else "Too little data.",
+        computed_at=START,
+        groups=groups,
+    )
+    conn = connect(site.url)
+    try:
+        RiskHistoryStore(conn).save(record)
+    finally:
+        conn.close()
+
+
+class TestHistoryChart:
+    def test_the_panel_is_there_and_collapsed_with_nothing_kept(self, site: Site) -> None:
+        site.sign_in()
+        home = site.client.get("/").text
+        assert '<details id="history"><summary>Risk score history</summary>' in home
+        assert "No risk score has been kept for this period yet." in home
+        assert "<svg" not in home
+
+    def test_kept_days_are_drawn_from_the_database(self, site: Site) -> None:
+        keep_day(site, date(2026, 3, 2), 31, "Watch")
+        keep_day(site, date(2026, 3, 3), 47, "Elevated")
+        site.sign_in()
+        home = site.client.get("/").text
+        assert "<svg" in home
+        assert "Latest score 47 (Elevated) on 2026-03-03." in home
+        assert "style=" not in home and "<script" not in home
+
+    def test_choosing_a_range_opens_the_panel_and_limits_the_days(self, site: Site) -> None:
+        keep_day(site, date(2026, 3, 3), 47, "Elevated")
+        keep_day(site, date(2026, 1, 20), 20, "Calm")  # inside 3 months, outside 1 month
+        site.sign_in()
+        month = site.client.get("/?range=1m").text
+        assert '<details id="history" open>' in month
+        assert "2026-01-20" not in month
+        quarter = site.client.get("/?range=3m").text
+        assert "2026-01-20" in quarter
+        assert '<a href="/?range=3m#history" aria-current="true">3 months</a>' in quarter
+
+    def test_an_unknown_range_is_ignored_safely(self, site: Site) -> None:
+        site.sign_in()
+        home = site.client.get('/?range="><script>alert(1)</script>')
+        assert home.status_code == 200
+        assert "<script>alert" not in home.text
+        assert 'aria-current="true">3 months<' in home.text
+
+    def test_today_is_the_date_in_the_owners_time_zone(self, tmp_path: Path) -> None:
+        # 23:30 UTC on 3 March is already 4 March in Warsaw.
+        s = Site(tmp_path, load_settings(None))
+        s.clock.now = datetime(2026, 3, 3, 23, 30, tzinfo=UTC)
+        keep_day(s, date(2026, 3, 4), 50, "Elevated")
+        s.sign_in()
+        assert "Latest score 50 (Elevated) on 2026-03-04." in s.client.get("/").text
+        s.client.close()
+
+    def test_the_chart_needs_a_signed_in_visitor(self, site: Site) -> None:
+        response = site.client.get("/?range=1y")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
