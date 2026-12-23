@@ -108,6 +108,16 @@ FRED_INDICATORS: Mapping[str, FredIndicator] = {
             lookback=13,
             unit="%",
         ),
+        # The Federal Reserve's broad dollar index (against a basket of trading partners), in
+        # the weekly H.10 release, so the newest figure can be about a week old.
+        FredIndicator(
+            "us_dollar",
+            "DTWEXBGS",
+            "The US dollar's change over 60 trading days",
+            "percent_change",
+            lookback=60,
+            unit="%",
+        ),
         # The S&P 500 index series is licensed by S&P Dow Jones Indices; FRED carries about ten
         # years of it, which is plenty for a 200-day average. See the legal document.
         FredIndicator(

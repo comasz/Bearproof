@@ -158,6 +158,7 @@ big_investors = 10
 positioning = 60
 cash_and_liquidity = 10
 economy = 45
+safe_havens = 12
 sentiment = 10
 congress = 10
 
@@ -234,6 +235,14 @@ danger = -8.0
 direction = "lower_is_worse"
 watch = -5.0
 danger = -10.0
+
+[risk.thresholds.us_dollar]
+# How much the broad US dollar index (against the currencies of the main trading partners)
+# rose over the last 60 trading days (percent). A fast climb tightens money worldwide and is
+# often seen when investors run for cover.
+direction = "higher_is_worse"
+watch = 3.0
+danger = 6.0
 
 # --- from Cboe ---
 
