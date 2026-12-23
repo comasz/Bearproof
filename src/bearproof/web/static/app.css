@@ -225,3 +225,49 @@ summary { cursor: pointer; padding: 0.8rem 0; min-height: 2.75rem; font-weight: 
   white-space: normal;
   z-index: 10;
 }
+
+/* --- risk score history chart --- */
+
+:root {
+  --zone-calm: rgba(30, 122, 67, 0.14);
+  --zone-watch: rgba(154, 103, 0, 0.12);
+  --zone-elevated: rgba(154, 103, 0, 0.22);
+  --zone-high: rgba(163, 38, 29, 0.14);
+  --zone-extreme: rgba(163, 38, 29, 0.26);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --zone-calm: rgba(111, 211, 154, 0.14);
+    --zone-watch: rgba(240, 192, 90, 0.10);
+    --zone-elevated: rgba(240, 192, 90, 0.20);
+    --zone-high: rgba(255, 138, 128, 0.14);
+    --zone-extreme: rgba(255, 138, 128, 0.26);
+  }
+}
+
+ul.ranges { display: flex; gap: 0.5rem; list-style: none; padding: 0; margin: 0 0 0.6rem; }
+ul.ranges a {
+  display: inline-block;
+  padding: 0.5rem 0.9rem;
+  min-height: 2.75rem;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  text-decoration: none;
+}
+ul.ranges a[aria-current="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+svg.chart { display: block; width: 100%; height: auto; margin-bottom: 0.4rem; }
+svg.chart .zone-calm { fill: var(--zone-calm); }
+svg.chart .zone-watch { fill: var(--zone-watch); }
+svg.chart .zone-elevated { fill: var(--zone-elevated); }
+svg.chart .zone-high { fill: var(--zone-high); }
+svg.chart .zone-extreme { fill: var(--zone-extreme); }
+svg.chart text { fill: var(--muted); font-size: 11px; }
+svg.chart .gap { fill: var(--muted); opacity: 0.35; }
+svg.chart .line { fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; }
+svg.chart .dot { fill: var(--text); stroke: var(--panel); stroke-width: 1.5; }
+
+details.inner { border: 0; padding: 0; margin: 0; background: none; }
+details.inner summary { font-weight: 400; color: var(--accent); }

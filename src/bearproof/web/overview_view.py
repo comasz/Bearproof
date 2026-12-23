@@ -7,6 +7,7 @@ from decimal import Decimal
 from html import escape
 
 from bearproof import asof
+from bearproof.web.history_chart import HistoryChart, render_history
 from bearproof.web.overview import (
     MAX_ACTIONS,
     MAX_BRIEFING_BULLETS,
@@ -32,7 +33,7 @@ NOT_ADVICE = "Bearproof is software, not financial, investment or tax advice."
 
 _DETAILS = (
     ("All indicators", "Every indicator, grouped, with its score and source."),
-    ("Charts", "The risk score, VIX and credit spread over time."),
+    ("VIX and credit spread", "The VIX and the high-yield credit spread over time."),
     ("Big investors and filings", "Recent insider buys and sells in your stocks."),
 )
 
@@ -229,11 +230,25 @@ def _briefing(view: BriefingView | None, now: datetime, timezone: str) -> str:
     )
 
 
-def _details(data: OverviewData) -> str:
+def _history_panel(history: HistoryChart | None, open_panel: bool) -> str:
+    if history is None:
+        inner = (
+            '<p class="muted">The risk score over time. Nothing to show yet: this fills in as '
+            "the data behind it is collected.</p>"
+        )
+    else:
+        inner = render_history(history)
+    attribute = " open" if open_panel else ""
+    return (
+        f'<details id="history"{attribute}><summary>Risk score history</summary>\n{inner}</details>'
+    )
+
+
+def _details(data: OverviewData, history: HistoryChart | None, open_history: bool) -> str:
     panels = list(_DETAILS)
     if data.congress_enabled:
         panels.append(("Congress trades", "Recent trades by members of Congress."))
-    body = "".join(
+    body = _history_panel(history, open_history) + "".join(
         f"<details><summary>{escape(title)}</summary>"
         f'<p class="muted">{escape(text)} Nothing to show yet: this fills in as the data '
         "behind it is collected.</p></details>"
@@ -245,8 +260,18 @@ def _details(data: OverviewData) -> str:
     )
 
 
-def render_overview(data: OverviewData, now: datetime, timezone: str) -> str:
-    """The inside of the main element for the overview page."""
+def render_overview(
+    data: OverviewData,
+    now: datetime,
+    timezone: str,
+    history: HistoryChart | None = None,
+    open_history: bool = False,
+) -> str:
+    """The inside of the main element for the overview page.
+
+    ``history`` is the risk score chart; ``open_history`` opens its panel, for when the visitor
+    just picked a range.
+    """
     sample = (
         f'<p class="notice info sample" role="note">{escape(SAMPLE_NOTICE)}</p>\n'
         if data.is_sample
@@ -259,6 +284,6 @@ def render_overview(data: OverviewData, now: datetime, timezone: str) -> str:
         _key_dates(data.key_dates),
         _signals(data, now, timezone),
         _briefing(data.briefing, now, timezone),
-        _details(data),
+        _details(data, history, open_history),
     ]
     return sample + "\n".join(parts) + f'\n<p class="muted fine">{escape(NOT_ADVICE)}</p>'
