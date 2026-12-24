@@ -33,7 +33,8 @@ from bearproof.messages import Message
 from bearproof.settings import Settings
 from bearproof.web import pages
 from bearproof.web.history_chart import RANGES, HistoryChart, build_history, range_key
-from bearproof.web.sample import sample_overview
+from bearproof.web.overview import OverviewData
+from bearproof.web.overview_data import build_overview
 
 Clock = Callable[[], datetime]
 T = TypeVar("T")
@@ -283,7 +284,7 @@ class WebApp:
             return RedirectResponse("/login", status_code=303)
         now = self.clock()
         settings = self.settings
-        data = sample_overview(now, settings.general.base_currency, settings.congress.enabled)
+        data = await self._overview_data(now)
         picked = request.query_params.get("range")
         history = await self._history(range_key(picked), now)
         html = pages.overview_page(
@@ -295,6 +296,20 @@ class WebApp:
             open_history=picked is not None,
         )
         return self._page(html)
+
+    async def _overview_data(self, now: datetime) -> OverviewData:
+        """The main view from what is stored. Reading only; nothing is fetched here."""
+        settings = self.settings
+        url = self.database_url
+
+        def job() -> OverviewData:
+            conn = connect(url)
+            try:
+                return build_overview(conn, settings, now)
+            finally:
+                conn.close()
+
+        return await run_in_threadpool(job)
 
     async def _history(self, key: str, now: datetime) -> HistoryChart:
         """The stored daily scores of the chosen range, ending on today in the owner's zone."""

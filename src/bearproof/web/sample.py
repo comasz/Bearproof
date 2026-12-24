@@ -1,8 +1,9 @@
-"""Made-up figures that fill the main view until real data is collected.
+"""Made-up figures for testing the layout of the main view.
 
 Everything here is invented: the tickers (ABC, DEF and so on), the companies, the prices and the
-news. None of it comes from a provider and none of it describes real holdings. The page always
-labels it as sample data.
+news. None of it comes from a provider and none of it describes real holdings. The dashboard does
+not show it; it exists so the layout can be tested with a full set of figures, and the view labels
+it as sample data when it is drawn.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """What the main view shows, as plain data.
 
-The page code only draws these values. Today they come from ``sample.py``; later phases fill
-the same structures from the database, so the layout does not change when real data arrives.
+The page code only draws these values. ``overview_data.py`` fills them from the database;
+``sample.py`` holds made-up figures that tests use to check the layout.
 """
 
 from __future__ import annotations
