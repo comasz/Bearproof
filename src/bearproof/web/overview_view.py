@@ -17,6 +17,7 @@ from bearproof.web.overview import (
     HoldingRow,
     KeyDate,
     OverviewData,
+    RiskBanner,
     SignalTile,
 )
 from bearproof.web.terms import mark_terms
@@ -65,14 +66,31 @@ def _day(value: date) -> str:
     return f"{value:%a} {value.day} {value:%b}"
 
 
+def _since(b: RiskBanner) -> str:
+    """ "yesterday" when the comparison day is the day before, else the day itself."""
+    if b.change_since is None or b.day is None or b.change_since == b.day - timedelta(days=1):
+        return "yesterday"
+    return _day(b.change_since)
+
+
 def _banner(data: OverviewData, now: datetime, timezone: str) -> str:
     b = data.banner
-    if b.change > 0:
-        move = f"▲ up {b.change} since yesterday"
+    if b is None:
+        reason = data.no_score_reason or "No risk score has been worked out yet."
+        return (
+            '<section class="risk level-no-data" aria-labelledby="h-risk">\n'
+            '<h2 id="h-risk">Market risk</h2>\n'
+            '<p class="score"><span class="band">No score yet</span></p>\n'
+            f"<p>{mark_terms(reason)}</p>\n</section>"
+        )
+    if b.change is None:
+        move = "no earlier score to compare with"
+    elif b.change > 0:
+        move = f"▲ up {b.change} since {_since(b)}"
     elif b.change < 0:
-        move = f"▼ down {-b.change} since yesterday"
+        move = f"▼ down {-b.change} since {_since(b)}"
     else:
-        move = "no change since yesterday"
+        move = f"no change since {_since(b)}"
     available = f"{b.indicators_available} of {b.indicators_total} indicators available"
     return (
         f'<section class="risk level-{_level(b.band)}" aria-labelledby="h-risk">\n'
@@ -119,8 +137,15 @@ def _holding(row: HoldingRow, now: datetime, timezone: str) -> str:
         )
     if row.entered_by_hand:
         tags += '<span class="tag">Price entered by hand</span>'
-    change = _signed(row.day_change_percent, "%")
-    stop_set = "Yes" if row.stop_is_set else "No"
+    change = "&ndash;" if row.day_change_percent is None else _signed(row.day_change_percent, "%")
+    stop_set = {True: "Yes", False: "No", None: "Not tracked yet"}[row.stop_is_set]
+    if row.risk_label is None:
+        risk = f'<span class="badge risk-none">Not rated yet</span> {escape(row.risk_reason)}'
+    else:
+        risk = (
+            f'<span class="badge risk-{_level(row.risk_label)}">{escape(row.risk_label)}</span> '
+            f"{escape(row.risk_reason)}"
+        )
     return (
         "<tr>"
         f'<th scope="row"><strong>{escape(row.ticker)}</strong> '
@@ -130,8 +155,7 @@ def _holding(row: HoldingRow, now: datetime, timezone: str) -> str:
         f'<td class="num">{row.value:,.0f}</td>'
         f'<td class="num">{row.share_percent:,.1f}%</td>'
         f'<td class="num">{change}</td>'
-        f'<td><span class="badge risk-{_level(row.risk_label)}">{escape(row.risk_label)}</span> '
-        f"{escape(row.risk_reason)}</td>"
+        f"<td>{risk}</td>"
         f"<td>{_stop(row)}</td>"
         f'<td class="num">{_distance(row)}</td>'
         f"<td>{stop_set}</td>"
@@ -139,31 +163,45 @@ def _holding(row: HoldingRow, now: datetime, timezone: str) -> str:
     )
 
 
+def _unvalued(data: OverviewData) -> str:
+    if not data.unvalued:
+        return ""
+    items = "".join(f"<li>{escape(text)}</li>" for text in data.unvalued)
+    return (
+        '<div class="card"><p>These holdings are not in the table or the total:</p>'
+        f"<ul>{items}</ul></div>\n"
+    )
+
+
 def _holdings(data: OverviewData, now: datetime, timezone: str) -> str:
+    head = '<section aria-labelledby="h-holdings">\n<h2 id="h-holdings">Your holdings</h2>\n'
     if not data.holdings:
+        if data.unvalued:
+            return f"{head}{_unvalued(data)}</section>"
         return (
-            '<section aria-labelledby="h-holdings">\n<h2 id="h-holdings">Your holdings</h2>\n'
-            '<p class="card">No holdings yet. Add one or import a CSV file.</p>\n</section>'
+            f'{head}<p class="card">No holdings yet. Add one or import a CSV file.</p>\n</section>'
         )
     ordered = sorted(data.holdings, key=lambda r: r.value, reverse=True)
     shown, hidden = ordered[:MAX_LIST_ITEMS], len(ordered) - MAX_LIST_ITEMS
     total = sum((r.value for r in data.holdings), Decimal(0))
     base = escape(data.base_currency)
-    head = (
-        f'<th scope="col">Holding</th><th scope="col">Value ({base})</th>'
+    columns = (
+        '<th scope="col">Holding</th><th scope="col">Value ({base})</th>'
         '<th scope="col">Share</th><th scope="col">Today</th>'
         '<th scope="col">Risk</th>'
         f'<th scope="col">Suggested {mark_terms("stop")}</th>'
         '<th scope="col">Distance to stop</th><th scope="col">Stop set?</th>'
-    )
+    ).replace("{base}", base)
     rows = "".join(_holding(r, now, timezone) for r in shown)
     more = f'<p class="muted">{hidden} more holdings are not shown here.</p>' if hidden > 0 else ""
+    rates = _as_of(data.rates_as_of, data.rates_max_age, now, timezone)
+    rates_text = f" Exchange rates {rates}." if rates else ""
     return (
-        '<section aria-labelledby="h-holdings">\n<h2 id="h-holdings">Your holdings</h2>\n'
+        f"{head}"
         f'<p class="muted">Total {total:,.0f} {base}. Prices are in each stock\'s own currency; '
-        "values are converted to your base currency.</p>\n"
-        f'<div class="scroll"><table>\n<thead><tr>{head}</tr></thead>\n'
-        f"<tbody>{rows}</tbody>\n</table></div>\n{more}\n</section>"
+        f"values are converted to your base currency.{rates_text}</p>\n"
+        f'<div class="scroll"><table>\n<thead><tr>{columns}</tr></thead>\n'
+        f"<tbody>{rows}</tbody>\n</table></div>\n{more}\n{_unvalued(data)}</section>"
     )
 
 
