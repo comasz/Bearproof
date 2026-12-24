@@ -97,7 +97,7 @@ def _banner(history: RiskHistoryStore) -> tuple[RiskBanner | None, str]:
             "the score appears once enough indicators have data."
         )
     if latest.shown_total is None or latest.band is None:
-        return None, f"{latest.unavailable_reason} ({latest.day:%-d %b %Y})"
+        return None, f"{latest.unavailable_reason} ({latest.day.day} {latest.day:%b %Y})"
     moved = history.change_since_previous(latest.day)
     return (
         RiskBanner(
