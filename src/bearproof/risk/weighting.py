@@ -110,7 +110,7 @@ def _days(span: timedelta) -> str:
     return "1 day" if whole == 1 else f"{whole} days"
 
 
-def _why_unusable(reading: IndicatorReading | None, now: datetime, limit_days: int) -> str | None:
+def why_unusable(reading: IndicatorReading | None, now: datetime, limit_days: int) -> str | None:
     """Why a reading cannot be used, or None when it can."""
     if reading is None:
         return "no reading yet"
@@ -157,7 +157,7 @@ def compute_score(
         left_out: list[LeftOut] = []
         for indicator_id in members:
             reading = newest.get(indicator_id)
-            problem = _why_unusable(reading, now, limit)
+            problem = why_unusable(reading, now, limit)
             if problem is None and reading is not None:
                 scores.append(reading.score)
             else:
