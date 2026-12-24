@@ -150,7 +150,7 @@ def _holding(row: HoldingRow, now: datetime, timezone: str) -> str:
         "<tr>"
         f'<th scope="row"><strong>{escape(row.ticker)}</strong> '
         f'<span class="muted">{escape(row.exchange)}</span><br>'
-        f"{escape(row.name)}<br>"
+        f"{escape(row.name) + '<br>' if row.name else ''}"
         f"{_as_of(row.price_as_of, row.price_max_age, now, timezone)}{tags}</th>"
         f'<td class="num">{row.value:,.0f}</td>'
         f'<td class="num">{row.share_percent:,.1f}%</td>'
