@@ -30,6 +30,7 @@ from bearproof.db.connection import connect
 from bearproof.db.migrations import migrate
 from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.messages import Message
+from bearproof.risk.profile import load_profile
 from bearproof.settings import Settings
 from bearproof.web import pages
 from bearproof.web.history_chart import RANGES, HistoryChart, build_history, range_key
@@ -305,7 +306,7 @@ class WebApp:
         def job() -> OverviewData:
             conn = connect(url)
             try:
-                return build_overview(conn, settings, now)
+                return build_overview(conn, settings, now, load_profile)
             finally:
                 conn.close()
 

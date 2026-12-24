@@ -19,7 +19,9 @@ from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.manual_prices import MANUAL_SOURCE
+from bearproof.risk.catalogue import DEFAULT_INDICATORS
 from bearproof.risk.history import DailyScore, GroupDay
+from bearproof.risk.profile import Profile, ProfileError, parse_profile
 from bearproof.risk.readings import IndicatorReading, Score
 from bearproof.settings import Settings, load_settings
 from bearproof.web import overview_view
@@ -384,6 +386,55 @@ def test_building_the_overview_changes_nothing(
 ) -> None:
     own(conn, "ABC", "GPW", "PLN", "1")
     PriceStore(conn).save_quote(quote("ABC", "GPW", "10"), NOW)
+    before = conn.total_changes
+    build_overview(conn, settings, NOW)
+    assert conn.total_changes == before
+
+
+# --- the table of every indicator --------------------------------------------------------
+
+
+def test_the_table_lists_every_builtin_indicator_and_shows_stored_readings(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    ReadingStore(conn).record(reading("vix_level", "volatility", 1, note="VIX is 22."), NOW)
+    table = build_overview(conn, settings, NOW).indicators
+    assert table is not None
+    rows = {r.label: r for g in table.groups for r in g.rows}
+    assert len(rows) == len(DEFAULT_INDICATORS)
+    assert (rows["VIX level"].word, rows["VIX level"].note) == ("Watch", "VIX is 22.")
+    assert rows["High-yield bond spread"].word == "No data"
+
+
+def test_the_table_follows_the_owners_profile(conn: sqlite3.Connection, settings: Settings) -> None:
+    profile = parse_profile(
+        'remove_indicators = ["us_dollar"]\n[indicators.my_gauge]\ngroup = "volatility"\n'
+        'label = "My gauge"\n'
+    )
+    ReadingStore(conn).record(reading("my_gauge", "volatility", 2), NOW)
+    table = build_overview(conn, settings, NOW, lambda: profile).indicators
+    assert table is not None
+    rows = {r.label: r for g in table.groups for r in g.rows}
+    assert rows["My gauge"].word == "Danger"
+    assert "US dollar" not in rows
+
+
+def test_a_profile_that_cannot_be_used_is_explained_and_the_rest_of_the_page_still_builds(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    def broken() -> Profile | None:
+        raise ProfileError("The profile file 'x.toml' was not found.")
+
+    data = build_overview(conn, settings, NOW, broken)
+    assert data.indicators is None
+    assert data.indicators_problem == (
+        "Your indicator profile could not be used: The profile file 'x.toml' was not found."
+    )
+    assert "could not be used" in overview_view.render_overview(data, NOW, "Europe/Warsaw")
+
+
+def test_the_overview_still_only_reads(conn: sqlite3.Connection, settings: Settings) -> None:
+    ReadingStore(conn).record(reading("vix_level", "volatility", 1), NOW)
     before = conn.total_changes
     build_overview(conn, settings, NOW)
     assert conn.total_changes == before

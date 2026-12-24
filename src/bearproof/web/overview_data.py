@@ -8,6 +8,7 @@ key dates, the briefing) are left empty for now.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -21,6 +22,7 @@ from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.bands import BAND_NAMES
 from bearproof.risk.history import DailyScore
+from bearproof.risk.profile import Profile, ProfileError, apply_profile
 from bearproof.risk.readings import IndicatorReading
 from bearproof.settings import RiskSettings, Settings
 from bearproof.valuation import (
@@ -31,6 +33,7 @@ from bearproof.valuation import (
     price_in_major_units,
     value_portfolio,
 )
+from bearproof.web.indicator_table import IndicatorTable, build_indicator_table
 from bearproof.web.overview import (
     MAX_ACTIONS,
     HoldingRow,
@@ -226,8 +229,31 @@ def _actions(
     return tuple(actions[:MAX_ACTIONS])
 
 
-def build_overview(conn: sqlite3.Connection, settings: Settings, now: datetime) -> OverviewData:
-    """The overview of ``now`` from the stored data. Reads only; never changes the database."""
+def _indicators(
+    readings: list[IndicatorReading],
+    settings: Settings,
+    now: datetime,
+    load_profile: Callable[[], Profile | None] | None,
+) -> tuple[IndicatorTable | None, str]:
+    """The table of every indicator, or why it cannot be built (a profile that is not usable)."""
+    try:
+        setup = apply_profile(settings.risk, load_profile() if load_profile else None)
+    except ProfileError as exc:
+        return None, f"Your indicator profile could not be used: {exc}"
+    return build_indicator_table(setup, readings, now), ""
+
+
+def build_overview(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    now: datetime,
+    load_profile: Callable[[], Profile | None] | None = None,
+) -> OverviewData:
+    """The overview of ``now`` from the stored data. Reads only; never changes the database.
+
+    ``load_profile`` reads the owner's indicator profile for the table of indicators; without
+    it the built-in indicators are listed.
+    """
     base = settings.general.base_currency.strip().upper()
     max_age = timedelta(hours=settings.web.price_max_age_hours)
     banner, no_score = _banner(RiskHistoryStore(conn))
@@ -250,6 +276,7 @@ def build_overview(conn: sqlite3.Connection, settings: Settings, now: datetime) 
             unvalued.append(item.problem)
     shown = tuple(rows)
     readings = ReadingStore(conn).latest_all()
+    table, table_problem = _indicators(readings, settings, now, load_profile)
     return OverviewData(
         is_sample=False,
         base_currency=base,
@@ -264,4 +291,6 @@ def build_overview(conn: sqlite3.Connection, settings: Settings, now: datetime) 
         unvalued=tuple(unvalued),
         rates_as_of=rates.as_of if rates.rates else None,
         rates_max_age=timedelta(days=settings.fx.stale_after_days),
+        indicators=table,
+        indicators_problem=table_problem,
     )

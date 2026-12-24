@@ -273,3 +273,10 @@ svg.chart .dot { fill: var(--text); stroke: var(--panel); stroke-width: 1.5; }
 
 details.inner { border: 0; padding: 0; margin: 0; background: none; }
 details.inner summary { font-weight: 400; color: var(--accent); }
+
+.ind-calm { color: var(--calm); }
+.ind-watch { color: var(--watch); }
+.ind-danger { color: var(--danger-level); }
+.ind-out-of-date, .ind-no-data { color: var(--muted); }
+.indicator-group h4 { margin: 1rem 0 0.2rem; }
+.indicator-group .scroll { margin-bottom: 0.8rem; }

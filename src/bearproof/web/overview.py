@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from bearproof.risk.bands import BAND_NAMES
+from bearproof.web.indicator_table import IndicatorTable
 
 # Limits from the dashboard spec: no list on the main view has more than seven items.
 MAX_LIST_ITEMS = 7
@@ -111,6 +112,10 @@ class OverviewData:
     unvalued: tuple[str, ...] = ()
     rates_as_of: datetime | None = None
     rates_max_age: timedelta | None = None
+    # Every indicator with its score and source; None when it could not be built, in which case
+    # ``indicators_problem`` says why (or, for sample data, the panel is a placeholder).
+    indicators: IndicatorTable | None = None
+    indicators_problem: str = ""
 
     def __post_init__(self) -> None:
         if self.banner is not None:
