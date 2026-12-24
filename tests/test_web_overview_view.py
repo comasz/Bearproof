@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from bearproof.web import overview, overview_view, sample
+from bearproof.web.indicator_table import IndicatorGroup, IndicatorRow, IndicatorTable
 from bearproof.web.overview import BriefingView, Source
 
 NOW = datetime(2026, 3, 3, 14, 0, tzinfo=UTC)
@@ -277,3 +278,23 @@ def test_exchange_rates_carry_their_own_as_of_label() -> None:
     text = text_of(render(replace(data, rates_as_of=old, rates_max_age=timedelta(days=5))))
     assert "Exchange rates as of 22 Feb, 15:00 (stale)" in text
     assert "Exchange rates" not in text_of(render(data))
+
+
+def test_the_indicators_panel_is_a_placeholder_for_sample_data_and_a_table_for_live_data() -> None:
+    html = render()
+    assert "<summary>All indicators</summary>" in html
+    assert "Nothing to show yet" in html.split("<summary>All indicators</summary>")[1][:300]
+    table = IndicatorTable(
+        (IndicatorGroup("Volatility", 10.0, (IndicatorRow("Made-up gauge", "No data"),)),)
+    )
+    live = replace(sample.sample_overview(NOW), indicators=table)
+    drawn = render(live)
+    assert "<h4>Volatility</h4>" in drawn
+    assert "Made-up gauge" in drawn
+
+
+def test_the_indicators_panel_comes_first_in_details_and_is_collapsed() -> None:
+    html = render()
+    details = html[html.index('id="h-details"') :]
+    assert details.index("All indicators") < details.index("Risk score history")
+    assert "<details><summary>All indicators</summary>" in details

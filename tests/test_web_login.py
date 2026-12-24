@@ -19,8 +19,10 @@ from bearproof.db.auth import AuthStore
 from bearproof.db.connection import connect
 from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
+from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.risk.history import DailyScore, GroupDay
+from bearproof.risk.readings import IndicatorReading
 from bearproof.settings import Settings, load_settings
 from bearproof.web import pages
 from bearproof.web.app import create_app
@@ -549,3 +551,56 @@ class TestHistoryChart:
         response = site.client.get("/?range=1y")
         assert response.status_code == 303
         assert response.headers["location"] == "/login"
+
+
+def keep_reading(site: Site, name: str, group: str, score: int, note: str) -> None:
+    reading = IndicatorReading(
+        name,
+        group,
+        24.1,
+        21.0,
+        START - timedelta(hours=2),
+        score,
+        note,  # type: ignore[arg-type]
+        "Example source",
+        "https://example.com/data",
+    )
+    conn = connect(site.url)
+    try:
+        ReadingStore(conn).record(reading, START)
+    finally:
+        conn.close()
+
+
+class TestIndicatorPanel:
+    def test_every_indicator_is_listed_with_no_data_when_nothing_is_stored(
+        self, site: Site
+    ) -> None:
+        site.sign_in()
+        home = site.client.get("/").text
+        assert "<summary>All indicators</summary>" in home
+        assert "<h4>Volatility</h4>" in home
+        assert 'ind-no-data">No data</span>' in home
+
+    def test_a_stored_reading_is_shown_with_its_score_note_and_source(self, site: Site) -> None:
+        keep_reading(
+            site, "vix_level", "volatility", 1, "The gauge is 24.1, above its watch level."
+        )
+        site.sign_in()
+        home = site.client.get("/").text
+        assert 'ind-watch">Watch</span>' in home
+        assert "The gauge is 24.1, above its watch level." in home
+        assert (
+            '<a href="https://example.com/data" rel="noopener noreferrer">Example source</a>'
+            in home
+        )
+        assert "<script" not in home
+
+    def test_an_unusable_profile_is_explained_and_the_page_still_loads(
+        self, site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BEARPROOF_PROFILE_FILE", str(tmp_path / "missing.toml"))
+        site.sign_in()
+        response = site.client.get("/")
+        assert response.status_code == 200
+        assert "Your indicator profile could not be used" in response.text

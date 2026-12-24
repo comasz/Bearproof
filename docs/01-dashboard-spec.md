@@ -177,6 +177,13 @@ The risk score is built from fixed rules, not from AI opinion. Each indicator is
 - Nothing is shown by colour alone: the picture has a title and a text description, a sentence under it gives the latest score and band, the lowest and highest score and how many days had no score, and a collapsed table lists every day, newest first, with its score and band or the reason it has none.
 - It reads only the stored score history. With nothing kept for the range it says so instead of drawing an empty chart. The VIX and credit spread charts are not drawn yet, and a second line for portfolio value is not added yet.
 
+**All indicators panel (implemented):**
+
+- The first collapsed panel under Details lists every indicator the score expects, one table per group, in the order of the group weights. The set is the built-in one with the owner's private profile applied, so indicators the profile adds, moves or removes follow it. Each group says how many of its indicators count in the score, or that it is switched off (weight 0).
+- A row has the indicator's name, its score as a word (Calm, Watch or Danger, never colour alone), the value, the value before it, the one-line note, the source (linked when it is a web address) and the "as of" label. Where more than one reading is stored, the newest is shown.
+- A gap is shown as a gap. An indicator with no reading says "No data". One whose latest reading is older than its group's limit, or dated in the future, says "Out of date" and "Not counted in the score" with the same reason the score gives, and its old figure and date stay visible so it is clear what is missing. This uses the same rule as the score, so the table and the score never disagree about what counts.
+- A profile that cannot be used is explained in plain words in the panel, and the rest of the page still loads. The panel reads only stored readings and makes no network calls.
+
 **Indicator set and private profiles (implemented):**
 
 - The built-in indicators and their groups are listed in one place (the indicator catalogue). They are the example indicators in the table above, split into 28 named indicators, and they decide what "N" is in "X of N indicators available".

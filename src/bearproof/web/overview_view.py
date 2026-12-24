@@ -8,6 +8,7 @@ from html import escape
 
 from bearproof import asof
 from bearproof.web.history_chart import HistoryChart, render_history
+from bearproof.web.indicator_table import render_indicator_table
 from bearproof.web.overview import (
     MAX_ACTIONS,
     MAX_BRIEFING_BULLETS,
@@ -33,7 +34,6 @@ CONGRESS_NOTICE = (
 NOT_ADVICE = "Bearproof is software, not financial, investment or tax advice."
 
 _DETAILS = (
-    ("All indicators", "Every indicator, grouped, with its score and source."),
     ("VIX and credit spread", "The VIX and the high-yield credit spread over time."),
     ("Big investors and filings", "Recent insider buys and sells in your stocks."),
 )
@@ -282,15 +282,38 @@ def _history_panel(history: HistoryChart | None, open_panel: bool) -> str:
     )
 
 
-def _details(data: OverviewData, history: HistoryChart | None, open_history: bool) -> str:
+def _indicators_panel(data: OverviewData, now: datetime, timezone: str) -> str:
+    if data.indicators is not None:
+        inner = render_indicator_table(data.indicators, now, timezone)
+    elif data.indicators_problem:
+        inner = f"<p>{escape(data.indicators_problem)}</p>"
+    else:
+        inner = (
+            '<p class="muted">Every indicator, grouped, with its score and source. Nothing to '
+            "show yet: this fills in as the data behind it is collected.</p>"
+        )
+    return f"<details><summary>All indicators</summary>\n{inner}</details>"
+
+
+def _details(
+    data: OverviewData,
+    history: HistoryChart | None,
+    open_history: bool,
+    now: datetime,
+    timezone: str,
+) -> str:
     panels = list(_DETAILS)
     if data.congress_enabled:
         panels.append(("Congress trades", "Recent trades by members of Congress."))
-    body = _history_panel(history, open_history) + "".join(
-        f"<details><summary>{escape(title)}</summary>"
-        f'<p class="muted">{escape(text)} Nothing to show yet: this fills in as the data '
-        "behind it is collected.</p></details>"
-        for title, text in panels
+    body = (
+        _indicators_panel(data, now, timezone)
+        + _history_panel(history, open_history)
+        + "".join(
+            f"<details><summary>{escape(title)}</summary>"
+            f'<p class="muted">{escape(text)} Nothing to show yet: this fills in as the data '
+            "behind it is collected.</p></details>"
+            for title, text in panels
+        )
     )
     return (
         '<section aria-labelledby="h-details">\n<h2 id="h-details">Details</h2>\n'
@@ -322,6 +345,6 @@ def render_overview(
         _key_dates(data.key_dates),
         _signals(data, now, timezone),
         _briefing(data.briefing, now, timezone),
-        _details(data, history, open_history),
+        _details(data, history, open_history, now, timezone),
     ]
     return sample + "\n".join(parts) + f'\n<p class="muted fine">{escape(NOT_ADVICE)}</p>'
