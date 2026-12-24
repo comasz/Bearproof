@@ -58,6 +58,8 @@ def test_section_versus_value_rejected(tmp_path: Path) -> None:
         '[alerts]\nquiet_hours_start = "25:00"\n',
         '[alerts]\ndaily_wrap_time = "soon"\n',
         "[alerts]\ndaily_cap = -1\n",
+        "[web]\nprice_max_age_hours = 23\n",
+        "[web]\nprice_max_age_hours = 721\n",
     ],
 )
 def test_out_of_range_values_rejected(tmp_path: Path, text: str) -> None:
@@ -121,6 +123,14 @@ def test_connector_defaults() -> None:
     assert c.alphavantage_max_requests_per_minute == 5
     assert c.alphavantage_max_requests_per_day == 25
     assert c.max_retries == 3
+
+
+def test_price_age_limit_covers_a_weekend_and_can_be_changed(tmp_path: Path) -> None:
+    assert load_settings(None).web.price_max_age_hours == 96
+    assert (
+        load_settings(write(tmp_path, "[web]\nprice_max_age_hours = 48\n")).web.price_max_age_hours
+        == 48
+    )
 
 
 def test_fx_defaults() -> None:

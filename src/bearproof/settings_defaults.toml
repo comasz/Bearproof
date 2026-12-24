@@ -116,6 +116,9 @@ second_factor_tries = 3
 max_failed_attempts = 5
 # ... for this many minutes. A correct sign-in resets the count.
 lockout_minutes = 15
+# An end-of-day price older than this many hours is marked "(stale)" on the overview. The
+# default covers a weekend and a short holiday.
+price_max_age_hours = 96
 
 [risk]
 # A reading older than this many days is left out of the score as stale. Weekly and monthly

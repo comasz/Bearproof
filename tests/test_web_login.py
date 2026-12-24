@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,11 @@ from starlette.testclient import TestClient
 
 from bearproof.auth import totp
 from bearproof.auth.service import Enrolment, LoginService
+from bearproof.connectors.prices import Quote
 from bearproof.db.auth import AuthStore
 from bearproof.db.connection import connect
+from bearproof.db.holdings import Holding, HoldingsRepository
+from bearproof.db.prices import PriceStore
 from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.risk.history import DailyScore, GroupDay
 from bearproof.settings import Settings, load_settings
@@ -155,17 +159,50 @@ class TestSignIn:
         assert "Market risk" in home.text
         assert site.client.get("/login").headers["location"] == "/"
 
-    def test_signed_in_overview_shows_labelled_sample_figures(self, site: Site) -> None:
+    def test_signed_in_overview_with_nothing_stored_is_plain_and_has_no_sample_figures(
+        self, site: Site
+    ) -> None:
         site.sign_in()
         home = site.client.get("/")
         assert home.status_code == 200
-        assert "Sample data." in home.text
-        assert "Risk band is Elevated" in home.text
+        assert "Sample data." not in home.text and "(sample)" not in home.text
+        assert "No score yet" in home.text
+        assert "No holdings yet." in home.text
         assert "<script" not in home.text
         assert "style=" not in home.text
         assert home.headers["cache-control"] == "no-store"
         assert "script-src" not in home.headers["content-security-policy"]
         assert "default-src 'none'" in home.headers["content-security-policy"]
+
+    def test_signed_in_overview_shows_the_stored_score_and_holdings(self, site: Site) -> None:
+        conn = connect(site.url)
+        try:
+            RiskHistoryStore(conn).save(
+                DailyScore(
+                    START.date(),
+                    52.0,
+                    52,
+                    "Elevated",
+                    7,
+                    10,
+                    100.0,
+                    None,
+                    START,
+                    (GroupDay("credit", 100.0, 52.0, 52, 1.0, 1, 1),),
+                )
+            )
+            HoldingsRepository(conn).add(Holding("ABC", "GPW", "PLN", Decimal("10")))
+            PriceStore(conn).save_quote(
+                Quote("ABC", "GPW", Decimal("12.5"), None, None, START, True, "Example"), START
+            )
+        finally:
+            conn.close()
+        site.sign_in()
+        home = site.client.get("/").text
+        assert "Sample data." not in home
+        assert '<span class="num">52</span> <span class="band">Elevated</span>' in home
+        assert "<strong>ABC</strong>" in home and "125" in home
+        assert "Risk band is Elevated" in home
 
     def test_overview_uses_the_base_currency_and_the_congress_setting(self, tmp_path: Path) -> None:
         settings = load_settings(None)
@@ -175,6 +212,14 @@ class TestSignIn:
             congress=replace(settings.congress, enabled=True),
         )
         s = Site(tmp_path, settings)
+        conn = connect(s.url)
+        try:
+            HoldingsRepository(conn).add(Holding("ABC", "XETRA", "EUR", Decimal("2")))
+            PriceStore(conn).save_quote(
+                Quote("ABC", "XETRA", Decimal("9"), None, None, START, True, "Example"), START
+            )
+        finally:
+            conn.close()
         s.sign_in()
         home = s.client.get("/").text
         assert "Value (EUR)" in home

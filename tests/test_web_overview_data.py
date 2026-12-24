@@ -1,0 +1,389 @@
+"""The overview built from stored data: nothing is invented, and gaps are explained."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from bearproof.connectors.fx import NbpRate
+from bearproof.connectors.prices import Quote
+from bearproof.db import connect, migrate
+from bearproof.db.fx import FxStore
+from bearproof.db.holdings import Holding, HoldingsRepository
+from bearproof.db.prices import PriceStore
+from bearproof.db.readings import ReadingStore
+from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.manual_prices import MANUAL_SOURCE
+from bearproof.risk.history import DailyScore, GroupDay
+from bearproof.risk.readings import IndicatorReading, Score
+from bearproof.settings import Settings, load_settings
+from bearproof.web import overview_view
+from bearproof.web.overview_data import build_overview
+
+NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)  # a Monday
+TODAY = NOW.date()
+D = Decimal
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    c = connect("sqlite:///:memory:")
+    migrate(c)
+    return c
+
+
+@pytest.fixture
+def settings() -> Settings:
+    base = load_settings(None)
+    return replace(base, general=replace(base.general, base_currency="PLN"))
+
+
+def day(
+    when: date,
+    total: int | None,
+    band: str | None = "Watch",
+    groups: tuple[tuple[str, int], ...] = (("volatility", 0),),
+    computed: datetime = NOW,
+) -> DailyScore:
+    made = tuple(GroupDay(g, 10.0, float(p), p, 1.0, 1, 1) for g, p in groups)
+    if total is None:
+        return DailyScore(when, None, None, None, 3, 10, 40.0, "Too little data.", computed, ())
+    # Put whatever the groups do not add up to on one extra group so the day stays consistent.
+    rest = total - sum(p for _, p in groups)
+    if rest:
+        made += (GroupDay("filler", 10.0, float(rest), rest, 1.0, 1, 1),)
+    return DailyScore(when, float(total), total, band, 8, 10, 100.0, None, computed, made)
+
+
+def reading(
+    name: str, group: str, score: Score, as_of: datetime = NOW, note: str = "A made-up note."
+) -> IndicatorReading:
+    return IndicatorReading(
+        indicator_id=name,
+        group=group,
+        value=1.0,
+        previous_value=None,
+        as_of=as_of,
+        score=score,
+        note=note,
+        source_name="Example source",
+        source_url="https://example.com/data",
+    )
+
+
+def quote(
+    ticker: str,
+    exchange: str,
+    price: str,
+    previous: str | None = None,
+    as_of: datetime = NOW - timedelta(hours=20),
+    source: str = "Example",
+) -> Quote:
+    return Quote(
+        ticker,
+        exchange,
+        D(price),
+        None if previous is None else D(previous),
+        None,
+        as_of,
+        True,
+        source,
+    )
+
+
+def own(
+    conn: sqlite3.Connection, ticker: str, exchange: str, currency: str, qty: str | None
+) -> None:
+    HoldingsRepository(conn).add(
+        Holding(ticker, exchange, currency, None if qty is None else D(qty))
+    )
+
+
+def rates(conn: sqlite3.Connection, **pln: str) -> None:
+    published = date(2026, 12, 19)
+    FxStore(conn).save_rates(
+        [NbpRate(c, published, D(v), "245/A/NBP/2026") for c, v in pln.items()], NOW
+    )
+
+
+# --- the banner -------------------------------------------------------------------------
+
+
+def test_an_empty_database_gives_a_plain_overview_not_made_up_figures(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    data = build_overview(conn, settings, NOW)
+    assert not data.is_sample
+    assert data.banner is None and data.holdings == () and data.actions == ()
+    assert "No risk score has been worked out yet" in data.no_score_reason
+    assert [t.word for t in data.tiles] == [
+        "No data",
+        "No data",
+        "No data",
+        "No data",
+        "Off",
+        "No data",
+    ]
+    html = overview_view.render_overview(data, NOW, "Europe/Warsaw")
+    assert "Sample data." not in html and "No holdings yet." in html
+
+
+def test_the_banner_comes_from_the_latest_stored_day(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    store = RiskHistoryStore(conn)
+    store.save(day(TODAY - timedelta(days=1), 40, "Watch"))
+    store.save(day(TODAY, 47, "Elevated", (("credit", 20), ("volatility", 15), ("economy", 5))))
+    banner = build_overview(conn, settings, NOW).banner
+    assert banner is not None
+    assert (banner.score, banner.band, banner.change) == (47, "Elevated", 7)
+    assert (banner.indicators_available, banner.indicators_total) == (8, 10)
+    assert banner.change_since == TODAY - timedelta(days=1)
+    assert banner.as_of == NOW
+    assert "credit markets and volatility" in banner.reason
+
+
+def test_the_comparison_day_is_named_when_days_are_missing(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    store = RiskHistoryStore(conn)
+    store.save(day(TODAY - timedelta(days=4), 50, "Elevated"))
+    store.save(day(TODAY - timedelta(days=1), None))
+    store.save(day(TODAY, 44, "Watch"))
+    text = overview_view.render_overview(build_overview(conn, settings, NOW), NOW, "UTC")
+    assert "down 6 since Thu 17 Dec" in text
+
+
+def test_a_first_score_has_nothing_to_compare_with(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    RiskHistoryStore(conn).save(day(TODAY, 30, "Watch"))
+    banner = build_overview(conn, settings, NOW).banner
+    assert banner is not None and banner.change is None and banner.change_since is None
+
+
+def test_a_latest_day_without_a_total_shows_its_reason_not_an_old_score(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    store = RiskHistoryStore(conn)
+    store.save(day(TODAY - timedelta(days=1), 40, "Watch"))
+    store.save(day(TODAY, None))
+    data = build_overview(conn, settings, NOW)
+    assert data.banner is None
+    assert data.no_score_reason == "Too little data. (21 Dec 2026)"
+
+
+def test_a_score_that_is_not_from_today_is_marked_stale(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    old = NOW - timedelta(days=3)
+    RiskHistoryStore(conn).save(day(old.date(), 30, "Watch", computed=old))
+    html = overview_view.render_overview(build_overview(conn, settings, NOW), NOW, "UTC")
+    assert "(stale)" in html[html.index('id="h-risk"') : html.index('id="h-todo"')]
+
+
+def test_a_quiet_score_names_no_driver(conn: sqlite3.Connection, settings: Settings) -> None:
+    RiskHistoryStore(conn).save(day(TODAY, 0, "Calm"))
+    banner = build_overview(conn, settings, NOW).banner
+    assert banner is not None and "No group" in banner.reason
+
+
+def test_a_high_band_adds_an_action(conn: sqlite3.Connection, settings: Settings) -> None:
+    store = RiskHistoryStore(conn)
+    store.save(day(TODAY, 30, "Watch"))
+    assert build_overview(conn, settings, NOW).actions == ()
+    store.save(day(TODAY, 50, "Elevated", (("credit", 50),)))
+    actions = build_overview(conn, settings, NOW).actions
+    assert actions == ("Risk band is Elevated: look over your holdings and your stop plans today.",)
+
+
+# --- the signal tiles -------------------------------------------------------------------
+
+
+def tile(conn: sqlite3.Connection, settings: Settings, name: str):  # type: ignore[no-untyped-def]
+    return next(t for t in build_overview(conn, settings, NOW).tiles if t.name == name)
+
+
+def test_the_worst_reading_speaks_for_its_tile(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    store = ReadingStore(conn)
+    store.record(reading("vix_level", "volatility", 1, note="VIX is 22."), NOW)
+    store.record(reading("put_call_ratio", "options", 2, note="Puts are in demand."), NOW)
+    store.record(reading("hy_spread", "credit", 0, note="Spreads are tight."), NOW)
+    vol = tile(conn, settings, "Volatility")
+    assert (vol.word, vol.line, vol.as_of) == ("Danger", "Puts are in demand.", NOW)
+    assert tile(conn, settings, "Credit").word == "Calm"
+
+
+def test_a_tie_goes_to_the_newer_reading(conn: sqlite3.Connection, settings: Settings) -> None:
+    store = ReadingStore(conn)
+    store.record(reading("vix_level", "volatility", 1, NOW - timedelta(hours=5), "Older."), NOW)
+    store.record(reading("vix_vs_vix3m", "volatility", 1, NOW, "Newer."), NOW)
+    assert tile(conn, settings, "Volatility").line == "Newer."
+
+
+def test_only_current_readings_count_and_old_ones_are_said_to_be_old(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    old = NOW - timedelta(days=settings.risk.stale_after_days + 1)
+    store = ReadingStore(conn)
+    store.record(reading("hy_spread", "credit", 2, old), NOW)
+    credit = tile(conn, settings, "Credit")
+    assert (credit.word, credit.line) == ("No data", "The latest readings are out of date.")
+    store.record(reading("hy_spread_change_20d", "credit", 0), NOW)
+    assert tile(conn, settings, "Credit").word == "Calm"
+
+
+def test_a_reading_dated_in_the_future_is_not_used(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    ReadingStore(conn).record(reading("hy_spread", "credit", 2, NOW + timedelta(days=2)), NOW)
+    assert tile(conn, settings, "Credit").word == "No data"
+
+
+def test_a_slow_group_gets_its_own_age_limit(conn: sqlite3.Connection, settings: Settings) -> None:
+    limit = settings.risk.stale_after_days_by_group["safe_havens"]
+    assert limit > settings.risk.stale_after_days
+    # Safe havens have no tile; use the weekly group limit through breadth by overriding it.
+    custom = replace(
+        settings,
+        risk=replace(
+            settings.risk,
+            stale_after_days_by_group={**settings.risk.stale_after_days_by_group, "breadth": 20},
+        ),
+    )
+    ReadingStore(conn).record(
+        reading("pct_above_200d", "breadth", 1, NOW - timedelta(days=15)), NOW
+    )
+    assert tile(conn, settings, "Market breadth").word == "No data"
+    breadth = tile(conn, custom, "Market breadth")
+    assert breadth.word == "Watch" and breadth.max_age == timedelta(days=20)
+
+
+def test_the_congress_tile_is_off_unless_switched_on(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    ReadingStore(conn).record(reading("congress_net_buying", "congress", 2), NOW)
+    assert tile(conn, settings, "Congress").word == "Off"
+    on = replace(settings, congress=replace(settings.congress, enabled=True))
+    data = build_overview(conn, on, NOW)
+    assert next(t for t in data.tiles if t.name == "Congress").word == "Danger"
+    assert data.congress_enabled
+
+
+# --- the holdings -----------------------------------------------------------------------
+
+
+def test_holdings_are_valued_in_the_base_currency_from_stored_prices(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "GPW", "PLN", "100")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "50.00", "48.00"), NOW)
+    prices.save_quote(quote("DEF", "GPW", "30.00", source=MANUAL_SOURCE), NOW)
+    data = build_overview(conn, settings, NOW)
+    abc, dee = data.holdings
+    assert (abc.ticker, abc.value) == ("ABC", D("2000.00"))
+    assert (dee.ticker, dee.value) == ("DEF", D("3000.00"))
+    assert abc.share_percent + dee.share_percent == 100
+    assert round(abc.day_change_percent or 0, 2) == D("4.17")
+    assert dee.day_change_percent is None
+    assert (abc.price, abc.price_currency, abc.entered_by_hand) == (D("50.00"), "USD", False)
+    assert dee.entered_by_hand
+    assert (abc.risk_label, abc.stop_is_set, abc.stop_trigger) == (None, None, None)
+    assert data.rates_as_of == datetime(2026, 12, 19, tzinfo=UTC)
+    assert data.unvalued == ()
+
+
+def test_london_pence_are_shown_as_pounds(conn: sqlite3.Connection, settings: Settings) -> None:
+    rates(conn, GBP="5.00")
+    own(conn, "ABC", "LSE", "GBP", "10")
+    PriceStore(conn).save_quote(quote("ABC", "LSE", "250.0"), NOW)
+    row = build_overview(conn, settings, NOW).holdings[0]
+    assert (row.price, row.value) == (D("2.5"), D("125.0"))
+
+
+def test_a_holding_without_a_price_or_a_rate_is_listed_with_the_reason_and_left_out_of_totals(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    own(conn, "ABC", "NYSE", "USD", "10")  # price but no rate
+    own(conn, "DEF", "GPW", "PLN", "100")  # no price
+    own(conn, "GHI", "GPW", "PLN", "5")  # fine
+    own(conn, "JKL", "GPW", "PLN", None)  # watch only
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "50"), NOW)
+    prices.save_quote(quote("GHI", "GPW", "10"), NOW)
+    data = build_overview(conn, settings, NOW)
+    assert [r.ticker for r in data.holdings] == ["GHI"]
+    assert data.holdings[0].share_percent == 100
+    assert sorted(data.unvalued) == [
+        "No recent price for DEF, so it is not valued.",
+        "We have no exchange rate for USD to PLN yet.",
+    ]
+    assert data.rates_as_of is None
+    assert "2 holdings are not valued: see the note under your holdings." in data.actions
+
+
+def test_a_base_currency_missing_from_the_rate_table_values_only_that_currency(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "1")
+    own(conn, "DEF", "XETRA", "EUR", "1")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "10"), NOW)
+    prices.save_quote(quote("DEF", "XETRA", "10"), NOW)
+    eur = replace(settings, general=replace(settings.general, base_currency="eur"))
+    data = build_overview(conn, eur, NOW)
+    assert data.base_currency == "EUR"
+    # The euro holding is in the base currency, so it needs no rate; the dollar one does.
+    assert [r.ticker for r in data.holdings] == ["DEF"]
+    assert data.unvalued == ("We have no exchange rate for USD to EUR yet.",)
+
+
+def test_an_old_price_is_flagged_by_the_setting_and_named_in_the_actions(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    own(conn, "ABC", "GPW", "PLN", "1")
+    own(conn, "DEF", "GPW", "PLN", "1")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "GPW", "10", as_of=NOW - timedelta(hours=95)), NOW)
+    prices.save_quote(quote("DEF", "GPW", "10", as_of=NOW - timedelta(hours=97)), NOW)
+    data = build_overview(conn, settings, NOW)
+    assert data.actions == ("The price of DEF is out of date. Check it in your broker.",)
+    shorter = replace(settings, web=replace(settings.web, price_max_age_hours=24))
+    assert "ABC, DEF" in build_overview(conn, shorter, NOW).actions[0]
+
+
+def test_the_page_built_from_stored_data_is_complete_and_has_no_sample_text(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    PriceStore(conn).save_quote(quote("ABC", "NYSE", "50", "50"), NOW)
+    RiskHistoryStore(conn).save(day(TODAY, 30, "Watch"))
+    ReadingStore(conn).record(reading("vix_level", "volatility", 1, note="VIX is 22."), NOW)
+    html = overview_view.render_overview(build_overview(conn, settings, NOW), NOW, "Europe/Warsaw")
+    text = re.sub(r"<[^>]+>", "", html)
+    for expected in ("30", "Watch", "ABC", "2,000", "is 22.", "Exchange rates as of"):
+        assert expected in text
+    assert "Not rated yet" in text
+    assert "(sample)" not in html and "Sample data." not in html
+
+
+def test_building_the_overview_changes_nothing(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    own(conn, "ABC", "GPW", "PLN", "1")
+    PriceStore(conn).save_quote(quote("ABC", "GPW", "10"), NOW)
+    before = conn.total_changes
+    build_overview(conn, settings, NOW)
+    assert conn.total_changes == before

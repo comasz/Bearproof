@@ -1,7 +1,7 @@
 """What the main view shows, as plain data.
 
-The page code only draws these values. Today they come from ``sample.py``; later phases fill
-the same structures from the database, so the layout does not change when real data arrives.
+The page code only draws these values. ``overview_data.py`` fills them from the database;
+``sample.py`` holds made-up figures that tests use to check the layout.
 """
 
 from __future__ import annotations
@@ -27,12 +27,14 @@ SIGNAL_WORDS = ("Calm", "Watch", "Danger", "Off", "No data")
 class RiskBanner:
     score: int
     band: str
-    change: int  # since yesterday; positive means the risk went up
+    change: int | None  # positive means the risk went up; None when nothing earlier to compare
     reason: str  # one sentence, the biggest driver
     as_of: datetime
     max_age: timedelta
     indicators_available: int
     indicators_total: int
+    day: date | None = None  # the day the score belongs to
+    change_since: date | None = None  # the day the change is measured from
 
 
 @dataclass(frozen=True)
@@ -42,8 +44,8 @@ class HoldingRow:
     exchange: str
     value: Decimal  # in the base currency
     share_percent: Decimal
-    day_change_percent: Decimal
-    risk_label: str
+    day_change_percent: Decimal | None  # None when no earlier close is known
+    risk_label: str | None  # None until risk labels are worked out
     risk_reason: str
     price: Decimal  # last close, in the listing's own currency
     price_currency: str
@@ -51,7 +53,7 @@ class HoldingRow:
     price_max_age: timedelta
     stop_trigger: Decimal | None = None
     stop_limit: Decimal | None = None  # None with a trigger means a stop market order
-    stop_is_set: bool = False
+    stop_is_set: bool | None = False  # None when stops are not tracked yet
     thin_trading: bool = False
     entered_by_hand: bool = False
 
@@ -97,21 +99,27 @@ class BriefingView:
 class OverviewData:
     is_sample: bool
     base_currency: str
-    banner: RiskBanner
+    banner: RiskBanner | None  # None when there is no score to show; see ``no_score_reason``
     actions: tuple[str, ...]
     holdings: tuple[HoldingRow, ...]
     key_dates: tuple[KeyDate, ...]
     tiles: tuple[SignalTile, ...]
     briefing: BriefingView | None
     congress_enabled: bool = False
+    no_score_reason: str = ""
+    # Holdings left out of the table because they could not be valued, with the reason.
+    unvalued: tuple[str, ...] = ()
+    rates_as_of: datetime | None = None
+    rates_max_age: timedelta | None = None
 
     def __post_init__(self) -> None:
-        if self.banner.band not in BANDS:
-            raise ValueError(f"Unknown band '{self.banner.band}'")
-        if not 0 <= self.banner.score <= 100:
-            raise ValueError("The risk score must be between 0 and 100")
+        if self.banner is not None:
+            if self.banner.band not in BANDS:
+                raise ValueError(f"Unknown band '{self.banner.band}'")
+            if not 0 <= self.banner.score <= 100:
+                raise ValueError("The risk score must be between 0 and 100")
         for row in self.holdings:
-            if row.risk_label not in RISK_LABELS:
+            if row.risk_label is not None and row.risk_label not in RISK_LABELS:
                 raise ValueError(f"Unknown risk label '{row.risk_label}'")
         for tile in self.tiles:
             if tile.word not in SIGNAL_WORDS:

@@ -145,6 +145,7 @@ ul.plain > li { margin-bottom: 0.6rem; }
 .risk.level-elevated { border-left-color: var(--watch); }
 .risk.level-high { border-left-color: var(--danger-level); }
 .risk.level-extreme { border-left-color: var(--danger-level); }
+.risk.level-no-data { border-left-color: var(--off); }
 
 .asof { font-size: 0.85rem; color: var(--muted); }
 .asof.stale { font-style: italic; opacity: 0.75; }
@@ -169,6 +170,7 @@ td.num { text-align: right; }
 .risk-lower { color: var(--calm); }
 .risk-medium { color: var(--watch); }
 .risk-high { color: var(--danger-level); }
+.risk-none { color: var(--muted); }
 .tag {
   display: block;
   font-size: 0.8rem;

@@ -1,0 +1,267 @@
+"""Builds the main view from what is stored: the score history, readings, holdings and prices.
+
+Nothing here fetches anything. Whatever is missing is shown as missing, with a plain reason,
+and never filled in with a guess. Parts that later phases will provide (stop rules, risk labels,
+key dates, the briefing) are left empty for now.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from bearproof import asof
+from bearproof.connectors.prices import Quote
+from bearproof.db.fx import FxStore
+from bearproof.db.holdings import HoldingsRepository
+from bearproof.db.prices import PriceStore
+from bearproof.db.readings import ReadingStore
+from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.manual_prices import MANUAL_SOURCE
+from bearproof.risk.bands import BAND_NAMES
+from bearproof.risk.history import DailyScore
+from bearproof.risk.readings import IndicatorReading
+from bearproof.settings import RiskSettings, Settings
+from bearproof.valuation import (
+    FxRates,
+    HoldingValue,
+    MissingRateError,
+    fx_rates_from_pln,
+    price_in_major_units,
+    value_portfolio,
+)
+from bearproof.web.overview import (
+    MAX_ACTIONS,
+    HoldingRow,
+    OverviewData,
+    RiskBanner,
+    SignalTile,
+)
+
+# How the signal tiles of the spec gather the indicator groups. A group that belongs to no tile
+# still counts in the score; it just has no tile of its own.
+TILE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Volatility", ("volatility", "options")),
+    ("Credit", ("credit",)),
+    ("Market breadth", ("breadth", "market_trend")),
+    ("Big investors", ("big_investors",)),
+    ("Congress", ("congress",)),
+    ("World events", ()),
+)
+_SCORE_WORDS = ("Calm", "Watch", "Danger")
+
+_GROUP_NAMES = {
+    "market_trend": "the market's trend",
+    "volatility": "volatility",
+    "options": "options trading",
+    "big_investors": "big investors",
+    "positioning": "investor positioning",
+    "breadth": "market breadth",
+    "credit": "credit markets",
+    "cash_and_liquidity": "cash and liquidity",
+    "economy": "the economy",
+    "sentiment": "investor sentiment",
+    "safe_havens": "safe havens",
+    "congress": "Congress trades",
+    "history": "past patterns",
+}
+
+# The score is refreshed once a day, so it is allowed a little more than that.
+_SCORE_MAX_AGE = timedelta(hours=26)
+_ELEVATED = BAND_NAMES.index("Elevated")
+
+
+def _group_name(group: str) -> str:
+    return _GROUP_NAMES.get(group, group.replace("_", " "))
+
+
+def _reason(day: DailyScore) -> str:
+    """One sentence naming the groups that add the most points."""
+    drivers = sorted(
+        (g for g in day.groups if (g.shown_points or 0) > 0),
+        key=lambda g: (-(g.shown_points or 0), g.group),
+    )[:2]
+    if not drivers:
+        return "No group of indicators is adding to the score right now."
+    names = " and ".join(_group_name(g.group) for g in drivers)
+    return f"The biggest contributors to the score are {names}."
+
+
+def _banner(history: RiskHistoryStore) -> tuple[RiskBanner | None, str]:
+    """The banner of the latest stored day, or the reason there is none."""
+    latest = history.latest()
+    if latest is None:
+        return None, (
+            "No risk score has been worked out yet. Run the data collection to get one: "
+            "the score appears once enough indicators have data."
+        )
+    if latest.shown_total is None or latest.band is None:
+        return None, f"{latest.unavailable_reason} ({latest.day.day} {latest.day:%b %Y})"
+    moved = history.change_since_previous(latest.day)
+    return (
+        RiskBanner(
+            score=latest.shown_total,
+            band=latest.band,
+            change=None if moved is None else moved.change,
+            reason=_reason(latest),
+            as_of=latest.computed_at,
+            max_age=_SCORE_MAX_AGE,
+            indicators_available=latest.available,
+            indicators_total=latest.expected,
+            day=latest.day,
+            change_since=None if moved is None else moved.since,
+        ),
+        "",
+    )
+
+
+def _stale_limit(risk: RiskSettings, group: str) -> timedelta:
+    return timedelta(days=risk.stale_after_days_by_group.get(group, risk.stale_after_days))
+
+
+def _tile(
+    name: str,
+    groups: tuple[str, ...],
+    readings: list[IndicatorReading],
+    risk: RiskSettings,
+    now: datetime,
+) -> SignalTile:
+    mine = [r for r in readings if r.group in groups]
+    fresh = [r for r in mine if timedelta(0) <= now - r.as_of <= _stale_limit(risk, r.group)]
+    if not fresh:
+        line = (
+            "The latest readings are out of date."
+            if mine
+            else "No readings have been collected for this signal yet."
+        )
+        return SignalTile(name, "No data", line)
+    # The worst reading speaks for the tile; the newest one wins a tie.
+    worst = max(fresh, key=lambda r: (r.score, r.as_of, r.indicator_id))
+    return SignalTile(
+        name, _SCORE_WORDS[worst.score], worst.note, worst.as_of, _stale_limit(risk, worst.group)
+    )
+
+
+def _tiles(
+    readings: list[IndicatorReading], risk: RiskSettings, now: datetime, congress_enabled: bool
+) -> tuple[SignalTile, ...]:
+    tiles: list[SignalTile] = []
+    for name, groups in TILE_GROUPS:
+        if name == "Congress" and not congress_enabled:
+            tiles.append(
+                SignalTile(name, "Off", "Switched off. You can turn it on in your settings.")
+            )
+        elif not groups:
+            tiles.append(
+                SignalTile(name, "No data", "News and event checks are not switched on yet.")
+            )
+        else:
+            tiles.append(_tile(name, groups, readings, risk, now))
+    return tuple(tiles)
+
+
+def _rates(conn: sqlite3.Connection, base: str, now: datetime) -> FxRates:
+    """The newest stored exchange rates; with none, only holdings in the base currency count."""
+    table = FxStore(conn).latest_table()
+    if table is not None:
+        day, per_unit = table
+        try:
+            return fx_rates_from_pln(
+                base, per_unit, datetime(day.year, day.month, day.day, tzinfo=UTC)
+            )
+        except MissingRateError:
+            pass
+    return FxRates(base, {}, now)
+
+
+def _change_percent(price: Decimal, previous: Decimal | None) -> Decimal | None:
+    if previous is None or previous <= 0:
+        return None
+    return (price - previous) / previous * 100
+
+
+def _row(item: HoldingValue, quote: Quote | None, max_age: timedelta) -> HoldingRow | None:
+    holding = item.holding
+    if quote is None or item.value_base is None or item.share_pct is None:
+        return None
+    return HoldingRow(
+        ticker=holding.ticker,
+        name="",
+        exchange=holding.exchange,
+        value=item.value_base,
+        share_percent=item.share_pct,
+        day_change_percent=_change_percent(quote.price, quote.previous_close),
+        risk_label=None,
+        risk_reason="Risk labels are not worked out yet.",
+        price=price_in_major_units(quote.price, holding.exchange),
+        price_currency=holding.currency,
+        price_as_of=quote.as_of,
+        price_max_age=max_age,
+        stop_is_set=None,
+        entered_by_hand=quote.source == MANUAL_SOURCE,
+    )
+
+
+def _actions(
+    banner: RiskBanner | None,
+    rows: tuple[HoldingRow, ...],
+    unvalued: tuple[str, ...],
+    now: datetime,
+) -> tuple[str, ...]:
+    actions: list[str] = []
+    if banner is not None and BAND_NAMES.index(banner.band) >= _ELEVATED:
+        actions.append(
+            f"Risk band is {banner.band}: look over your holdings and your stop plans today."
+        )
+    if unvalued:
+        count = len(unvalued)
+        actions.append(
+            f"{count} {'holding is' if count == 1 else 'holdings are'} not valued: "
+            "see the note under your holdings."
+        )
+    stale = sorted(r.ticker for r in rows if asof.is_stale(r.price_as_of, r.price_max_age, now))
+    if stale:
+        actions.append(f"The price of {', '.join(stale)} is out of date. Check it in your broker.")
+    return tuple(actions[:MAX_ACTIONS])
+
+
+def build_overview(conn: sqlite3.Connection, settings: Settings, now: datetime) -> OverviewData:
+    """The overview of ``now`` from the stored data. Reads only; never changes the database."""
+    base = settings.general.base_currency.strip().upper()
+    max_age = timedelta(hours=settings.web.price_max_age_hours)
+    banner, no_score = _banner(RiskHistoryStore(conn))
+
+    rates = _rates(conn, base, now)
+    held = [h for h in HoldingsRepository(conn).list_all() if not h.watch_only]
+    prices = PriceStore(conn)
+    quotes = {(h.ticker, h.exchange): prices.latest(h.ticker, h.exchange) for h in held}
+    portfolio = value_portfolio(
+        held, {key: q.price for key, q in quotes.items() if q is not None}, rates
+    )
+
+    rows: list[HoldingRow] = []
+    unvalued: list[str] = []
+    for item in portfolio.holdings:
+        row = _row(item, quotes[(item.holding.ticker, item.holding.exchange)], max_age)
+        if row is not None:
+            rows.append(row)
+        elif item.problem:
+            unvalued.append(item.problem)
+    shown = tuple(rows)
+    readings = ReadingStore(conn).latest_all()
+    return OverviewData(
+        is_sample=False,
+        base_currency=base,
+        banner=banner,
+        actions=_actions(banner, shown, tuple(unvalued), now),
+        holdings=shown,
+        key_dates=(),
+        tiles=_tiles(readings, settings.risk, now, settings.congress.enabled),
+        briefing=None,
+        congress_enabled=settings.congress.enabled,
+        no_score_reason=no_score,
+        unvalued=tuple(unvalued),
+        rates_as_of=rates.as_of if rates.rates else None,
+        rates_max_age=timedelta(days=settings.fx.stale_after_days),
+    )

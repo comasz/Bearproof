@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from bearproof.web import overview, overview_view, sample
@@ -231,3 +231,49 @@ def test_no_script_or_outside_resources_in_the_page() -> None:
     html = render()
     assert "<script" not in html and "<link" not in html and "<img" not in html
     assert "style=" not in html  # the content policy allows no inline styles
+
+
+def test_a_missing_score_says_so_and_gives_the_reason() -> None:
+    data = sample.sample_overview(NOW)
+    text = text_of(render(replace(data, banner=None, no_score_reason="Too little data yet.")))
+    assert "No score yet" in text
+    assert "Too little data yet." in text
+    assert "indicators available" not in text
+
+
+def test_a_change_is_measured_from_the_day_named_when_it_is_not_yesterday() -> None:
+    data = sample.sample_overview(NOW)
+    day = date(2026, 3, 3)
+    same = replace(data.banner, day=day, change_since=day - timedelta(days=1))
+    older = replace(data.banner, day=day, change_since=date(2026, 2, 27))
+    first = replace(data.banner, change=None)
+    assert "up 2 since yesterday" in text_of(render(replace(data, banner=same)))
+    assert "up 2 since Fri 27 Feb" in text_of(render(replace(data, banner=older)))
+    assert "no earlier score to compare with" in text_of(render(replace(data, banner=first)))
+
+
+def test_unknown_values_are_shown_as_unknown_not_as_zero_or_no() -> None:
+    data = sample.sample_overview(NOW)
+    row = replace(data.holdings[0], day_change_percent=None, risk_label=None, stop_is_set=None)
+    html = render(replace(data, holdings=(row,)))
+    text = text_of(html)
+    assert "Not rated yet" in text and "Not tracked yet" in text
+    assert "0.0%" not in text
+
+
+def test_holdings_that_could_not_be_valued_are_listed_with_the_reason() -> None:
+    data = sample.sample_overview(NOW)
+    note = "No recent price for XYZ, so it is not valued."
+    text = text_of(render(replace(data, unvalued=(note,))))
+    assert "not in the table or the total" in text
+    assert note in text
+    only = text_of(render(replace(data, holdings=(), unvalued=(note,))))
+    assert note in only and "No holdings yet." not in only
+
+
+def test_exchange_rates_carry_their_own_as_of_label() -> None:
+    data = sample.sample_overview(NOW)
+    old = NOW - timedelta(days=9)
+    text = text_of(render(replace(data, rates_as_of=old, rates_max_age=timedelta(days=5))))
+    assert "Exchange rates as of 22 Feb, 15:00 (stale)" in text
+    assert "Exchange rates" not in text_of(render(data))
