@@ -107,6 +107,7 @@ class WebSettings:
     second_factor_tries: int
     max_failed_attempts: int
     lockout_minutes: int
+    price_max_age_hours: int
 
 
 @dataclass(frozen=True)
@@ -400,6 +401,8 @@ def _validate_web(w: WebSettings) -> None:
         raise SettingsError("Setting 'web.max_failed_attempts' must be between 3 and 20.")
     if not 1 <= w.lockout_minutes <= 1440:
         raise SettingsError("Setting 'web.lockout_minutes' must be between 1 and 1440.")
+    if not 24 <= w.price_max_age_hours <= 24 * 30:
+        raise SettingsError("Setting 'web.price_max_age_hours' must be between 24 and 720.")
 
 
 def _check_clock(section: str, name: str, value: str) -> None:
