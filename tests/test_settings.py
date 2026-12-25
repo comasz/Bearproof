@@ -49,6 +49,14 @@ def test_section_versus_value_rejected(tmp_path: Path) -> None:
         load_settings(write(tmp_path, "alerts = 3\n"))
 
 
+def test_liquidity_defaults_follow_the_dashboard_spec(tmp_path: Path) -> None:
+    lq = load_settings(None).liquidity
+    assert lq.thin_volume_shares == 50_000
+    assert (lq.average_days, lq.min_days) == (20, 5)
+    stricter = load_settings(write(tmp_path, "[liquidity]\nthin_volume_shares = 100000\n"))
+    assert stricter.liquidity.thin_volume_shares == 100_000
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -66,6 +74,14 @@ def test_section_versus_value_rejected(tmp_path: Path) -> None:
         "[stops]\nprice_decimals = 7\n",
         "[stops]\nprice_decimals = 3\nsmall_price_decimals = 2\n",
         "[stops]\nsmall_price_below = 0.0\n",
+        "[liquidity]\nthin_volume_shares = 0\n",
+        "[liquidity]\nheavy_volume_shares = 50000\n",
+        "[liquidity]\naverage_days = 0\n",
+        "[liquidity]\nmin_days = 21\n",
+        "[liquidity]\nbeta_days = 19\n",
+        "[liquidity]\nbeta_min_returns = 9\n",
+        "[liquidity]\nbeta_min_returns = 251\n",
+        "[liquidity]\nbeta_max_gap_days = 0\n",
     ],
 )
 def test_out_of_range_values_rejected(tmp_path: Path, text: str) -> None:

@@ -280,3 +280,20 @@ limit_buffer_speculative_percent = 10.0
 price_decimals = 2
 small_price_below = 1.0
 small_price_decimals = 4
+
+[liquidity]
+# A holding whose average daily volume is below this many shares is tagged "Thin trading".
+thin_volume_shares = 50000
+# From this many shares a day a large company counts as heavily traded, and a stop market order
+# (no limit price) is suggested for it.
+heavy_volume_shares = 10000000
+# Trading days averaged for volume and for the daily price range.
+average_days = 20
+# Fewest days with a figure before an average is given. With fewer, it is shown as unknown.
+min_days = 5
+# Beta compares up to this many daily returns of a holding with the S&P 500's, and needs at
+# least `beta_min_returns` days that both traded.
+beta_days = 250
+beta_min_returns = 60
+# A return that spans more than this many calendar days (a gap in the data) is left out.
+beta_max_gap_days = 5
