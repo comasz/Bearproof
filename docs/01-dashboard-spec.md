@@ -89,6 +89,14 @@ The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a
 5. Always add the note "Enter during market hours, at least 15 minutes after the open. Before the open or after the close the broker's bid is unreliable and the order may be rejected." This prevents a common broker rejection ("trigger price must be below the bid price") when orders are entered after hours.
 6. Never suggest moving an existing stop lower. Stops only move up as the price rises, unless the owner changes them by hand.
 
+**How the stop rules are built.** `bearproof.risk.stops.suggest_stop` takes the last close, today's low (or nothing when it is not known), the kind of holding and, if the owner already has one, the stop that is set. It returns the trigger, the limit (none for a stop market order), the percent the trigger is below the close, the one-line summary above and the entry note. It only works out a suggestion; it never places or changes an order.
+
+- Every number is a setting under `[stops]`: the 2% and 0.5% distances, the three limit buffers (`limit_buffer_broad_percent` 5, `limit_buffer_sector_percent` 7, `limit_buffer_speculative_percent` 10) and the rounding (two decimals, four for prices below 1). The known example is a test: close 40.55, today's low 39.50, broad ETF gives trigger 39.30 and limit 37.34.
+- The kind of holding chooses the buffer: broad index and country funds, sector funds and large single stocks, or crypto-linked and thinly traded names. Which kind a holding is, and which large caps get a stop market order, comes from the liquidity and theme work that follows; the rule takes both as inputs.
+- Without a known low the 2% rule alone is used and the suggestion says so. A low above the close, or a price that is not a positive number, is refused in plain words instead of guessed. The trigger is always below the close and the limit below the trigger, even for very small prices.
+- An existing stop that is higher than the new suggestion is kept as it is, with a note that stops are never moved down. A higher suggestion is shown as a raise for the owner to enter by hand.
+- The day's low is kept with the latest price of each listing (Finnhub, Stooq and Alpha Vantage send it). A price from a provider without one, and a price typed in by hand, has no low. The overview does not show the suggestion yet: it waits for the holding kinds and for stops the owner has set.
+
 ## Risk model
 
 The risk score is built from fixed rules, not from AI opinion. Each indicator is scored 0 (calm), 1 (watch) or 2 (danger) against thresholds stored in settings. Each group's average is multiplied by its weight, and the groups add up to a total from 0 to 100.

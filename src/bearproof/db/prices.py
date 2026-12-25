@@ -31,11 +31,13 @@ class PriceStore:
         with self._conn:
             self._conn.execute(
                 "INSERT INTO latest_prices (ticker, exchange, price, previous_close, volume, "
-                "as_of, end_of_day, source, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "as_of, end_of_day, source, fetched_at, day_low) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (ticker, exchange) DO UPDATE SET price = excluded.price, "
                 "previous_close = excluded.previous_close, volume = excluded.volume, "
                 "as_of = excluded.as_of, end_of_day = excluded.end_of_day, "
-                "source = excluded.source, fetched_at = excluded.fetched_at",
+                "source = excluded.source, fetched_at = excluded.fetched_at, "
+                "day_low = excluded.day_low",
                 (
                     quote.ticker,
                     quote.exchange,
@@ -46,6 +48,7 @@ class PriceStore:
                     int(quote.end_of_day),
                     quote.source,
                     _stamp(fetched_at),
+                    None if quote.day_low is None else str(quote.day_low),
                 ),
             )
 
@@ -55,7 +58,7 @@ class PriceStore:
         ).fetchone()
         if row is None:
             return None
-        previous = row["previous_close"]
+        previous, low = row["previous_close"], row["day_low"]
         return Quote(
             ticker=row["ticker"],
             exchange=row["exchange"],
@@ -65,6 +68,7 @@ class PriceStore:
             as_of=_parse(row["as_of"]),
             end_of_day=bool(row["end_of_day"]),
             source=row["source"],
+            day_low=None if low is None else Decimal(low),
         )
 
     def save_raw(

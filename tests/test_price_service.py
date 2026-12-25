@@ -146,6 +146,19 @@ def test_store_round_trip_and_raw_responses() -> None:
     assert store.raw_count() == 1 and store.raw_count("Stooq") == 0
 
 
+def test_the_days_low_is_stored_and_replaced_with_the_quote() -> None:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    store = PriceStore(conn)
+    with_low = Quote("ABC", "NASDAQ", Decimal("9"), None, None, NOW, True, "Stooq", Decimal("8.5"))
+    store.save_quote(with_low, NOW)
+    saved = store.latest("ABC", "NASDAQ")
+    assert saved is not None and saved.day_low == Decimal("8.5")
+    store.save_quote(quote(ABC, "10", "Stooq"), NOW)
+    again = store.latest("ABC", "NASDAQ")
+    assert again is not None and again.day_low is None
+
+
 def test_raw_answers_are_counted_from_a_moment_on_per_source() -> None:
     conn = connect("sqlite:///:memory:")
     migrate(conn)
@@ -158,3 +171,21 @@ def test_raw_answers_are_counted_from_a_moment_on_per_source() -> None:
     assert store.raw_count_since("Alpha Vantage", NOW - day) == 2
     assert store.raw_count_since("Alpha Vantage", NOW + timedelta(seconds=1)) == 0
     assert store.raw_count_since("Finnhub", NOW - day) == 1
+
+
+def test_a_database_from_before_the_low_was_kept_keeps_its_prices(monkeypatch) -> None:
+    from bearproof.db import migrations
+
+    conn = connect("sqlite:///:memory:")
+    monkeypatch.setattr(migrations, "MIGRATIONS", migrations.MIGRATIONS[:7])
+    assert migrate(conn) == 7
+    conn.execute(
+        "INSERT INTO latest_prices (ticker, exchange, price, as_of, end_of_day, source, "
+        "fetched_at) VALUES ('ABC', 'NASDAQ', '5', '2026-12-04T00:00:00.000000Z', 1, 'Stooq', "
+        "'2026-12-04T20:00:00.000000Z')"
+    )
+    conn.commit()
+    monkeypatch.undo()
+    assert migrate(conn) == 8
+    old = PriceStore(conn).latest("ABC", "NASDAQ")
+    assert old is not None and old.price == Decimal("5") and old.day_low is None

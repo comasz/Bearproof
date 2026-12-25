@@ -42,6 +42,8 @@ class Quote:
     # dashboard should show the date, not a time of day.
     end_of_day: bool
     source: str
+    # The lowest price of the day, when the provider gives it. Used for stop suggestions.
+    day_low: Decimal | None = None
 
     @property
     def change_percent(self) -> Decimal | None:
@@ -57,6 +59,20 @@ class PriceProvider(Protocol):
     def supports(self, listing: Listing) -> bool: ...
 
     def fetch(self, listing: Listing, now: datetime) -> Quote: ...
+
+
+def optional_low(value: object, source: str) -> Decimal | None:
+    """The day's low from a provider field, or ``None`` when it is missing or unusable.
+
+    A low is only a helper for stop suggestions, so a missing or odd one never fails the price.
+    """
+    if value is None or isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    try:
+        low = parse_decimal(str(value), "low", source)
+    except ConnectorError:
+        return None
+    return low if low > 0 else None
 
 
 def parse_decimal(text: str, what: str, source: str) -> Decimal:
@@ -144,6 +160,7 @@ class FinnhubClient:
             as_of,
             end_of_day=False,
             source=self.name,
+            day_low=optional_low(data.get("l"), self.name),
         )
 
 
@@ -237,4 +254,5 @@ class StooqClient:
             datetime(day.year, day.month, day.day, tzinfo=UTC),
             end_of_day=True,
             source=self.name,
+            day_low=optional_low(last.get("Low"), self.name),
         )

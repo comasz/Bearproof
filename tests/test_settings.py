@@ -60,6 +60,12 @@ def test_section_versus_value_rejected(tmp_path: Path) -> None:
         "[alerts]\ndaily_cap = -1\n",
         "[web]\nprice_max_age_hours = 23\n",
         "[web]\nprice_max_age_hours = 721\n",
+        "[stops]\nbelow_close_percent = 0.0\n",
+        "[stops]\nbelow_low_percent = 51.0\n",
+        "[stops]\nlimit_buffer_broad_percent = -1.0\n",
+        "[stops]\nprice_decimals = 7\n",
+        "[stops]\nprice_decimals = 3\nsmall_price_decimals = 2\n",
+        "[stops]\nsmall_price_below = 0.0\n",
     ],
 )
 def test_out_of_range_values_rejected(tmp_path: Path, text: str) -> None:
@@ -300,3 +306,15 @@ def test_bad_band_settings_are_refused_in_plain_words(
 ) -> None:
     with pytest.raises(SettingsError, match=words):
         load_settings(write(tmp_path, "[risk.bands]\n" + body))
+
+
+def test_stop_defaults_follow_the_dashboard_spec(tmp_path: Path) -> None:
+    st = load_settings(None).stops
+    assert (st.below_close_percent, st.below_low_percent) == (2.0, 0.5)
+    assert (
+        st.limit_buffer_broad_percent,
+        st.limit_buffer_sector_percent,
+        st.limit_buffer_speculative_percent,
+    ) == (5.0, 7.0, 10.0)
+    wider = load_settings(write(tmp_path, "[stops]\nbelow_close_percent = 3\n")).stops
+    assert wider.below_close_percent == 3.0

@@ -161,6 +161,10 @@ CREATE TABLE risk_group_days (
 CREATE INDEX idx_risk_group_days_group ON risk_group_days (group_name, score_date);
 """
 
+_DAY_LOW = """
+ALTER TABLE latest_prices ADD COLUMN day_low TEXT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _HOLDINGS),
     (2, _PRICES),
@@ -169,6 +173,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (5, _LOGIN),
     (6, _INDICATOR_READINGS),
     (7, _RISK_HISTORY),
+    (8, _DAY_LOW),
 )
 
 
