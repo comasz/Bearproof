@@ -127,6 +127,24 @@ class StopSettings:
 
 
 @dataclass(frozen=True)
+class LiquiditySettings:
+    # Average daily volume (shares) below which a holding is tagged as thinly traded.
+    thin_volume_shares: int
+    # Average daily volume (shares) from which a large company counts as heavily traded and
+    # gets a stop market order suggested instead of a stop limit.
+    heavy_volume_shares: int
+    # Trading days averaged for volume and for the daily range.
+    average_days: int
+    # Fewest days with a figure before an average is given at all.
+    min_days: int
+    # Most daily returns used for beta, and fewest shared with the market before one is given.
+    beta_days: int
+    beta_min_returns: int
+    # A return spanning more calendar days than this (a long gap in the data) is left out of beta.
+    beta_max_gap_days: int
+
+
+@dataclass(frozen=True)
 class RiskSettings:
     # Watch and danger levels by indicator name, from the [risk.thresholds.*] sections.
     thresholds: dict[str, Threshold]
@@ -153,6 +171,7 @@ class Settings:
     web: WebSettings
     risk: RiskSettings
     stops: StopSettings
+    liquidity: LiquiditySettings
 
 
 @dataclass(frozen=True)
@@ -384,6 +403,7 @@ def _validate(settings: Settings) -> None:
     _validate_risk(settings.risk)
     _validate_web(settings.web)
     _validate_stops(settings.stops)
+    _validate_liquidity(settings.liquidity)
 
 
 def _validate_risk(r: RiskSettings) -> None:
@@ -417,6 +437,31 @@ def _validate_stops(st: StopSettings) -> None:
         )
     if st.small_price_below <= 0:
         raise SettingsError("Setting 'stops.small_price_below' must be above 0.")
+
+
+def _validate_liquidity(lq: LiquiditySettings) -> None:
+    if lq.thin_volume_shares < 1:
+        raise SettingsError("Setting 'liquidity.thin_volume_shares' must be at least 1.")
+    if lq.heavy_volume_shares <= lq.thin_volume_shares:
+        raise SettingsError(
+            "Setting 'liquidity.heavy_volume_shares' must be above 'liquidity.thin_volume_shares'."
+        )
+    if not 1 <= lq.average_days <= 250:
+        raise SettingsError("Setting 'liquidity.average_days' must be between 1 and 250.")
+    if not 1 <= lq.min_days <= lq.average_days:
+        raise SettingsError(
+            "Setting 'liquidity.min_days' must be at least 1 and no more than "
+            "'liquidity.average_days'."
+        )
+    if not 20 <= lq.beta_days <= 1000:
+        raise SettingsError("Setting 'liquidity.beta_days' must be between 20 and 1000.")
+    if not 10 <= lq.beta_min_returns <= lq.beta_days:
+        raise SettingsError(
+            "Setting 'liquidity.beta_min_returns' must be at least 10 and no more than "
+            "'liquidity.beta_days'."
+        )
+    if not 1 <= lq.beta_max_gap_days <= 30:
+        raise SettingsError("Setting 'liquidity.beta_max_gap_days' must be between 1 and 30.")
 
 
 def _validate_web(w: WebSettings) -> None:
@@ -482,6 +527,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         web=_build(WebSettings, data["web"], "web"),
         risk=_build_risk(data["risk"]),
         stops=_build(StopSettings, data["stops"], "stops"),
+        liquidity=_build(LiquiditySettings, data["liquidity"], "liquidity"),
     )
     _validate(settings)
     return settings

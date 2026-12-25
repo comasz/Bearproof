@@ -97,6 +97,15 @@ The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a
 - An existing stop that is higher than the new suggestion is kept as it is, with a note that stops are never moved down. A higher suggestion is shown as a raise for the owner to enter by hand.
 - The day's low is kept with the latest price of each listing (Finnhub, Stooq and Alpha Vantage send it). A price from a provider without one, and a price typed in by hand, has no low. The overview does not show the suggestion yet: it waits for the holding kinds and for stops the owner has set.
 
+**How the liquidity check and beta are built.** `bearproof.risk.liquidity.check_liquidity` takes a listing's recent daily bars (day, high, low, close, volume) and `bearproof.risk.beta.compute_beta` takes its daily closes and the S&P 500's. They only read figures; nothing is fetched or stored by them yet.
+
+- Every number is a setting under `[liquidity]`: `thin_volume_shares` (50,000), `heavy_volume_shares` (10,000,000), `average_days` (20) and `min_days` (5) for the volume and range averages, and `beta_days` (250), `beta_min_returns` (60) and `beta_max_gap_days` (5) for beta. The heavy line is a starting point to adjust, not advice.
+- Average daily volume is taken over the last 20 trading days. A day with no volume figure is left out; a day that really traded nothing counts as zero. Below the thin line the holding gets the tag "Thin trading: check the price in your broker before acting". At or above the heavy line it counts as heavily traded, which is what lets the stop rules suggest a stop market order. A thinly traded holding always gets the widest limit buffer (the crypto-linked and thinly traded kind).
+- The average daily range is the day's high minus its low as a percent of the close, averaged over the same days. A day whose prices make no sense (a low above the high, a price at or below zero) is left out rather than corrected.
+- With fewer than `min_days` days of data, volume and range are shown as unknown, not as thin and not as zero.
+- Beta is the covariance of the holding's daily returns with the S&P 500's, divided by the variance of the market's. Only days both traded are used, so different exchange holidays never pair a return with the wrong day; a return across a gap of more than 5 calendar days is left out. With under 60 shared returns, or a market that did not move at all, no beta is given and the reason says so; it is never replaced by 1. Closes must be adjusted for splits.
+- Not built yet: a stored history of daily bars (only the latest quote per listing is kept), so nothing shows these figures on the overview yet. The risk label that uses beta comes next.
+
 ## Risk model
 
 The risk score is built from fixed rules, not from AI opinion. Each indicator is scored 0 (calm), 1 (watch) or 2 (danger) against thresholds stored in settings. Each group's average is multiplied by its weight, and the groups add up to a total from 0 to 100.

@@ -37,6 +37,14 @@ _TERMS: dict[str, str] = {
         "A standing instruction to your broker to sell if the price falls to a chosen level, "
         "so a loss stays limited."
     ),
+    "thin trading": (
+        "Few shares change hands each day, so a sale may be hard to make at the price you see "
+        "and the gap between buying and selling prices can be wide."
+    ),
+    "daily range": (
+        "The gap between a day's highest and lowest price, shown as a percent of the close. "
+        "A wide range means the price swings a lot within one day."
+    ),
     "t-bill": (
         "A short-term loan to the government that is repaid within a year. "
         "It is among the safest places to hold cash."
@@ -65,6 +73,8 @@ _ALIASES: dict[str, str] = {
     "stop trigger": "trigger",
     "limit": "limit price",
     "market breadth": "breadth",
+    "thinly traded": "thin trading",
+    "average daily range": "daily range",
 }
 
 

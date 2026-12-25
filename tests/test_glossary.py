@@ -35,7 +35,19 @@ def test_every_alias_points_at_a_real_term() -> None:
 
 
 def test_dashboard_terms_are_defined() -> None:
-    for term in ["stop", "trigger", "limit price", "volatility", "breadth", "VIX", "stop order"]:
+    for term in [
+        "stop",
+        "trigger",
+        "limit price",
+        "volatility",
+        "breadth",
+        "VIX",
+        "stop order",
+        "thin trading",
+        "thinly traded",
+        "daily range",
+        "average daily range",
+    ]:
         text = glossary.define(term)
         assert 20 < len(text) < 300
         assert text.endswith(".")
