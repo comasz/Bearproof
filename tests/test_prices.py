@@ -199,3 +199,28 @@ def test_stooq_symbols_and_support() -> None:
     # Toronto, London and Xetra prices come from Alpha Vantage, not from Stooq.
     for exchange in ("TSX", "LSE", "XETRA"):
         assert not stooq(FakeTransport()).supports(Listing("MNO", "x", exchange))
+
+
+def test_finnhub_gives_the_days_low() -> None:
+    quote = finnhub(FakeTransport([ok(GOOD)])).fetch(ABC, NOW)
+    assert quote.day_low == Decimal("259")
+
+
+@pytest.mark.parametrize("low", [None, 0, "", "abc", "-4", True, [1]])
+def test_a_missing_or_odd_low_does_not_fail_the_price(low: object) -> None:
+    data = json.loads(GOOD)
+    data["l"] = low
+    quote = finnhub(FakeTransport([ok(json.dumps(data))])).fetch(ABC, NOW)
+    assert quote.price == Decimal("261.74")
+    assert quote.day_low is None
+
+
+def test_stooq_gives_the_low_of_the_last_bar() -> None:
+    quote = stooq(FakeTransport([ok(STOOQ_CSV)])).fetch(Listing("DEF", "Def SA", "GPW"), NOW)
+    assert quote.day_low == Decimal("10")
+
+
+def test_stooq_row_without_a_low_still_gives_the_price() -> None:
+    body = "Date,Open,High,Low,Close,Volume\n2026-12-04,1,1,,2.5,\n"
+    quote = stooq(FakeTransport([ok(body)])).fetch(ABC, NOW)
+    assert quote.price == Decimal("2.5") and quote.day_low is None

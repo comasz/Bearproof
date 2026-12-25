@@ -244,3 +244,15 @@ def test_a_network_failure_propagates() -> None:
     transport = FakeTransport([ConnectorError("The data provider could not be reached.")])
     with pytest.raises(ConnectorError, match="could not be reached"):
         make(transport).fetch(ABC, NOW)
+
+
+def test_the_days_low_comes_from_the_newest_bar() -> None:
+    quote = make(FakeTransport([ok(GOOD)])).fetch(ABC, NOW)
+    assert quote.day_low == Decimal("0.5")
+
+
+def test_a_bar_without_a_low_still_gives_the_price() -> None:
+    data = json.loads(GOOD)
+    del data["Time Series (Daily)"]["2026-12-07"]["3. low"]
+    quote = make(FakeTransport([ok(json.dumps(data))])).fetch(ABC, NOW)
+    assert quote.price == Decimal("112.5000") and quote.day_low is None

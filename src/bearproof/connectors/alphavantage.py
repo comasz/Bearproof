@@ -18,7 +18,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from bearproof.connectors.http import ConnectorError, HttpClient, Response
-from bearproof.connectors.prices import Quote, RawSink, parse_decimal
+from bearproof.connectors.prices import Quote, RawSink, optional_low, parse_decimal
 from bearproof.tickers import Listing
 
 NAME = "Alpha Vantage"
@@ -136,6 +136,7 @@ class AlphaVantageClient:
             datetime(day.year, day.month, day.day, tzinfo=UTC),
             end_of_day=True,
             source=self.name,
+            day_low=optional_low(last.get("3. low"), self.name),
         )
 
 
