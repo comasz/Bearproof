@@ -111,6 +111,22 @@ class WebSettings:
 
 
 @dataclass(frozen=True)
+class StopSettings:
+    # The trigger is the lower of: this percent below the last close, or ...
+    below_close_percent: float
+    # ... this percent below today's low.
+    below_low_percent: float
+    # How far below the trigger the limit sits, by kind of holding (percent).
+    limit_buffer_broad_percent: float
+    limit_buffer_sector_percent: float
+    limit_buffer_speculative_percent: float
+    # Decimals in suggested prices, and the finer rounding used for prices below the line.
+    price_decimals: int
+    small_price_below: float
+    small_price_decimals: int
+
+
+@dataclass(frozen=True)
 class RiskSettings:
     # Watch and danger levels by indicator name, from the [risk.thresholds.*] sections.
     thresholds: dict[str, Threshold]
@@ -136,6 +152,7 @@ class Settings:
     schedule: ScheduleSettings
     web: WebSettings
     risk: RiskSettings
+    stops: StopSettings
 
 
 @dataclass(frozen=True)
@@ -366,6 +383,7 @@ def _validate(settings: Settings) -> None:
         raise SettingsError("Setting 'schedule.max_attempts' must be between 1 and 10.")
     _validate_risk(settings.risk)
     _validate_web(settings.web)
+    _validate_stops(settings.stops)
 
 
 def _validate_risk(r: RiskSettings) -> None:
@@ -378,6 +396,27 @@ def _validate_risk(r: RiskSettings) -> None:
             )
     if not 1 <= r.min_available_weight_percent <= 100:
         raise SettingsError("Setting 'risk.min_available_weight_percent' must be 1 to 100.")
+
+
+def _validate_stops(st: StopSettings) -> None:
+    for name in (
+        "below_close_percent",
+        "below_low_percent",
+        "limit_buffer_broad_percent",
+        "limit_buffer_sector_percent",
+        "limit_buffer_speculative_percent",
+    ):
+        if not 0 < getattr(st, name) <= 50:
+            raise SettingsError(f"Setting 'stops.{name}' must be above 0 and at most 50.")
+    for name in ("price_decimals", "small_price_decimals"):
+        if not 0 <= getattr(st, name) <= 6:
+            raise SettingsError(f"Setting 'stops.{name}' must be between 0 and 6.")
+    if st.small_price_decimals < st.price_decimals:
+        raise SettingsError(
+            "Setting 'stops.small_price_decimals' cannot be below 'stops.price_decimals'."
+        )
+    if st.small_price_below <= 0:
+        raise SettingsError("Setting 'stops.small_price_below' must be above 0.")
 
 
 def _validate_web(w: WebSettings) -> None:
@@ -442,6 +481,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         schedule=_build(ScheduleSettings, data["schedule"], "schedule"),
         web=_build(WebSettings, data["web"], "web"),
         risk=_build_risk(data["risk"]),
+        stops=_build(StopSettings, data["stops"], "stops"),
     )
     _validate(settings)
     return settings

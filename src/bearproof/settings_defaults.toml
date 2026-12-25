@@ -263,3 +263,20 @@ danger = 30.0
 direction = "higher_is_worse"
 watch = 0.95
 danger = 1.05
+
+[stops]
+# Suggested stops. The trigger is the lower of two prices, which keeps it out of the normal
+# daily swing: this percent below the last close ...
+below_close_percent = 2.0
+# ... or this percent below today's low.
+below_low_percent = 0.5
+# How far below the trigger the limit price sits, by kind of holding. Broad index and country
+# funds move least; sector funds and large single stocks more; crypto-linked and thinly traded
+# names the most.
+limit_buffer_broad_percent = 5.0
+limit_buffer_sector_percent = 7.0
+limit_buffer_speculative_percent = 10.0
+# Decimals in suggested prices. Prices below `small_price_below` use the finer rounding.
+price_decimals = 2
+small_price_below = 1.0
+small_price_decimals = 4
