@@ -18,17 +18,24 @@ unknown with a plain reason, never as zero.
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from bearproof import asof
 from bearproof.connectors.prices import Quote
+from bearproof.db.bars import BarStore
+from bearproof.db.holdings import Holding
+from bearproof.db.prices import PriceStore
 from bearproof.risk.beta import BetaResult, compute_beta
 from bearproof.risk.liquidity import DailyBar, LiquidityCheck, check_liquidity, stop_kind_for
 from bearproof.risk.stops import ExistingStop, StopError, StopKind, StopSuggestion, suggest_stop
 from bearproof.settings import Settings
 from bearproof.valuation import price_in_major_units
+
+# The stored index series that beta is measured against (kept by the FRED refresh).
+BETA_MARKET_SERIES = "SP500"
 
 # A price stamped a little after "now" is clock skew; further ahead is wrong data.
 _FUTURE_TOLERANCE = timedelta(hours=1)
@@ -148,4 +155,31 @@ def analyse_holding(
         price_as_of=None if quote is None else quote.as_of,
         bars_through=max((bar.day for bar in bars), default=None),
         notes=tuple(notes),
+    )
+
+
+def build_holding_analysis(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    holding: Holding,
+    now: datetime,
+    *,
+    kind: StopKind | None = None,
+    existing: ExistingStop | None = None,
+) -> HoldingAnalysis:
+    """Read what is stored for ``holding`` and analyse it. Reads only; changes nothing."""
+    liquidity = settings.liquidity
+    bars = BarStore(conn)
+    return analyse_holding(
+        holding.ticker,
+        holding.exchange,
+        PriceStore(conn).latest(holding.ticker, holding.exchange),
+        bars.bars(
+            holding.ticker, holding.exchange, max(liquidity.average_days, liquidity.beta_days + 1)
+        ),
+        bars.closes(BETA_MARKET_SERIES, liquidity.beta_days + 1),
+        settings,
+        now,
+        kind=kind,
+        existing=existing,
     )

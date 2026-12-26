@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+import sqlite3
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 
+import pytest
+
+from bearproof.connectors.fred_service import MARKET_CLOSE_SERIES
 from bearproof.connectors.prices import Quote
-from bearproof.risk.holding_analysis import HoldingAnalysis, analyse_holding
+from bearproof.db import connect, migrate
+from bearproof.db.bars import BarStore
+from bearproof.db.holdings import Holding
+from bearproof.db.prices import PriceStore
+from bearproof.risk.holding_analysis import (
+    BETA_MARKET_SERIES,
+    HoldingAnalysis,
+    analyse_holding,
+    build_holding_analysis,
+)
 from bearproof.risk.liquidity import THIN_TAG, DailyBar
 from bearproof.risk.stops import ExistingStop, StopKind
 from bearproof.settings import Settings, load_settings
@@ -218,3 +232,73 @@ def test_the_inputs_are_not_changed() -> None:
     before = (list(history), dict(market_closes))
     analyse_holding("ABC", "NYSE", quote(), history, market_closes, SETTINGS, NOW)
     assert (history, market_closes) == before
+
+
+# --- reading what is stored -------------------------------------------------------------
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    c = connect("sqlite:///:memory:")
+    migrate(c)
+    return c
+
+
+def store_everything(conn: sqlite3.Connection, volume: int = 1_000_000) -> Holding:
+    holding = Holding("ABC", "NYSE", "USD", D(10))
+    BarStore(conn).save_bars("ABC", "NYSE", bars(volume), "Example", NOW)
+    BarStore(conn).save_closes(BETA_MARKET_SERIES, market(), "Example", NOW)
+    PriceStore(conn).save_quote(quote(), NOW)
+    return holding
+
+
+def test_the_stored_history_price_and_index_are_read(conn: sqlite3.Connection) -> None:
+    holding = store_everything(conn)
+    result = build_holding_analysis(conn, SETTINGS, holding, NOW, kind=StopKind.BROAD)
+    assert result.liquidity.average_volume == 1_000_000
+    assert result.beta.beta == D("1.00")
+    assert result.stop is not None
+    assert (result.stop.trigger, result.stop.limit) == (D("39.30"), D("37.34"))
+
+
+def test_a_database_with_nothing_stored_explains_each_gap(conn: sqlite3.Connection) -> None:
+    result = build_holding_analysis(conn, SETTINGS, Holding("ABC", "NYSE", "USD", D(1)), NOW)
+    assert result.stop is None
+    assert "No recent price" in result.stop_problem
+    assert result.liquidity.thin is None
+    assert result.beta.beta is None
+    assert result.bars_through is None
+
+
+def test_only_the_listing_asked_for_is_read(conn: sqlite3.Connection) -> None:
+    store_everything(conn)
+    other = Holding("DEF", "NYSE", "USD", D(1))
+    result = build_holding_analysis(conn, SETTINGS, other, NOW)
+    assert result.liquidity.average_volume is None
+    assert result.stop is None
+
+
+def test_more_stored_days_than_needed_use_only_the_newest(conn: sqlite3.Connection) -> None:
+    holding = store_everything(conn)
+    settings = replace(SETTINGS, liquidity=replace(SETTINGS.liquidity, average_days=5, min_days=5))
+    # Five newer days with a different volume replace the old average completely.
+    newest = trading_days(70)[-1]
+    extra = [DailyBar(newest + timedelta(days=i), D(11), D(9), D(10), 200) for i in range(1, 6)]
+    BarStore(conn).save_bars("ABC", "NYSE", extra, "Example", NOW)
+    result = build_holding_analysis(conn, settings, holding, NOW)
+    assert result.liquidity.average_volume == 200
+    assert result.liquidity.thin is True
+
+
+def test_building_the_analysis_changes_nothing(conn: sqlite3.Connection) -> None:
+    holding = store_everything(conn)
+    tables = ("daily_bars", "market_closes", "latest_prices", "raw_responses")
+    before = [conn.execute(f"SELECT * FROM {t}").fetchall() for t in tables]
+    changes = conn.total_changes
+    build_holding_analysis(conn, SETTINGS, holding, NOW)
+    assert conn.total_changes == changes
+    assert [conn.execute(f"SELECT * FROM {t}").fetchall() for t in tables] == before
+
+
+def test_the_beta_series_is_one_the_fred_refresh_keeps() -> None:
+    assert BETA_MARKET_SERIES in MARKET_CLOSE_SERIES
