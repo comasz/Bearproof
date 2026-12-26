@@ -1,8 +1,8 @@
 """Builds the main view from what is stored: the score history, readings, holdings and prices.
 
 Nothing here fetches anything. Whatever is missing is shown as missing, with a plain reason,
-and never filled in with a guess. Parts that later phases will provide (stop rules, risk labels,
-key dates, the briefing) are left empty for now.
+and never filled in with a guess. Parts that later phases will provide (risk labels, the owner's own
+stops, key dates, the briefing) are left empty for now.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.bands import BAND_NAMES
 from bearproof.risk.history import DailyScore
+from bearproof.risk.holding_analysis import build_holding_analysis
 from bearproof.risk.profile import Profile, ProfileError, apply_profile
 from bearproof.risk.readings import IndicatorReading
 from bearproof.settings import RiskSettings, Settings
@@ -184,10 +185,19 @@ def _change_percent(price: Decimal, previous: Decimal | None) -> Decimal | None:
     return (price - previous) / previous * 100
 
 
-def _row(item: HoldingValue, quote: Quote | None, max_age: timedelta) -> HoldingRow | None:
+def _row(
+    item: HoldingValue,
+    quote: Quote | None,
+    max_age: timedelta,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    now: datetime,
+) -> HoldingRow | None:
     holding = item.holding
     if quote is None or item.value_base is None or item.share_pct is None:
         return None
+    analysis = build_holding_analysis(conn, settings, holding, now)
+    stop = analysis.stop
     return HoldingRow(
         ticker=holding.ticker,
         name="",
@@ -201,7 +211,12 @@ def _row(item: HoldingValue, quote: Quote | None, max_age: timedelta) -> Holding
         price_currency=holding.currency,
         price_as_of=quote.as_of,
         price_max_age=max_age,
+        stop_trigger=None if stop is None else stop.trigger,
+        stop_limit=None if stop is None else stop.limit,
+        stop_decimals=2 if stop is None else stop.decimals,
+        stop_note=analysis.stop_problem,
         stop_is_set=None,
+        thin_trading=analysis.liquidity.thin is True,
         entered_by_hand=quote.source == MANUAL_SOURCE,
     )
 
@@ -269,7 +284,14 @@ def build_overview(
     rows: list[HoldingRow] = []
     unvalued: list[str] = []
     for item in portfolio.holdings:
-        row = _row(item, quotes[(item.holding.ticker, item.holding.exchange)], max_age)
+        row = _row(
+            item,
+            quotes[(item.holding.ticker, item.holding.exchange)],
+            max_age,
+            conn,
+            settings,
+            now,
+        )
         if row is not None:
             rows.append(row)
         elif item.problem:
