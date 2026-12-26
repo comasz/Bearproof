@@ -256,3 +256,22 @@ def test_a_bar_without_a_low_still_gives_the_price() -> None:
     del data["Time Series (Daily)"]["2026-12-07"]["3. low"]
     quote = make(FakeTransport([ok(json.dumps(data))])).fetch(ABC, NOW)
     assert quote.price == Decimal("112.5000") and quote.day_low is None
+
+
+def test_the_days_sent_are_kept_as_history_oldest_first() -> None:
+    quote = make(FakeTransport([ok(GOOD)])).fetch(ABC, NOW)
+    assert [b.day.day for b in quote.history] == [3, 4, 7]
+    last = quote.history[-1]
+    assert (last.high, last.low, last.close, last.volume) == (
+        Decimal("9.0"),
+        Decimal("0.5"),
+        Decimal("112.5000"),
+        2500,
+    )
+
+
+def test_a_day_without_a_low_is_left_out_of_the_history() -> None:
+    data = json.loads(GOOD)
+    del data["Time Series (Daily)"]["2026-12-04"]["3. low"]
+    quote = make(FakeTransport([ok(json.dumps(data))])).fetch(ABC, NOW)
+    assert [b.day.day for b in quote.history] == [3, 7]

@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Protocol
 
 from bearproof.connectors.http import ConnectorError, HttpClient, Response
+from bearproof.risk.liquidity import DailyBar
 from bearproof.tickers import Listing
 
 US_EXCHANGES = frozenset({"NYSE", "NASDAQ", "ARCA"})
@@ -44,6 +45,9 @@ class Quote:
     source: str
     # The lowest price of the day, when the provider gives it. Used for stop suggestions.
     day_low: Decimal | None = None
+    # Daily bars the answer also held, oldest first, so liquidity and beta can be worked out.
+    # Only complete, usable days are listed; the others are left out.
+    history: tuple[DailyBar, ...] = ()
 
     @property
     def change_percent(self) -> Decimal | None:
@@ -73,6 +77,31 @@ def optional_low(value: object, source: str) -> Decimal | None:
     except ConnectorError:
         return None
     return low if low > 0 else None
+
+
+def history_bar(
+    day: date,
+    high: object,
+    low: object,
+    close: object,
+    volume: object,
+    source: str,
+) -> DailyBar | None:
+    """One day of history from provider fields, or ``None`` when any price is unusable.
+
+    The volume is optional: a missing or odd one gives a bar without a volume.
+    """
+    try:
+        prices = [parse_decimal(str(v), "price", source) for v in (high, low, close)]
+    except ConnectorError:
+        return None
+    if min(prices) <= 0 or prices[0] < prices[1]:
+        return None
+    count: int | None = None
+    text = "" if volume is None else str(volume).strip()
+    if text.replace(".", "", 1).isdigit():
+        count = int(Decimal(text))
+    return DailyBar(day, prices[0], prices[1], prices[2], count)
 
 
 def parse_decimal(text: str, what: str, source: str) -> Decimal:
@@ -189,7 +218,8 @@ class StooqClient:
     """
 
     name = "Stooq"
-    LOOKBACK_DAYS = 14
+    # Calendar days of history to ask for: about a year of trading days, enough for beta.
+    LOOKBACK_DAYS = 400
 
     def __init__(self, http: HttpClient, raw_sink: RawSink | None = None) -> None:
         self._http = http
@@ -255,4 +285,13 @@ class StooqClient:
             end_of_day=True,
             source=self.name,
             day_low=optional_low(last.get("Low"), self.name),
+            history=tuple(
+                bar
+                for d, r in bars
+                if (
+                    bar := history_bar(
+                        d, r.get("High"), r.get("Low"), r.get("Close"), r.get("Volume"), self.name
+                    )
+                )
+            ),
         )

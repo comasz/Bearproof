@@ -1,11 +1,14 @@
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from bearproof.connectors.http import ConnectorError
 from bearproof.connectors.price_service import PriceService
 from bearproof.connectors.prices import Quote
 from bearproof.db import connect, migrate
+from bearproof.db.bars import BarStore
 from bearproof.db.prices import PriceStore
+from bearproof.risk.liquidity import DailyBar
 from bearproof.tickers import Listing
 
 NOW = datetime(2026, 12, 7, 15, 0, tzinfo=UTC)
@@ -189,3 +192,34 @@ def test_a_database_from_before_the_low_was_kept_keeps_its_prices(monkeypatch) -
     assert migrate(conn) == migrations.MIGRATIONS[-1][0]
     old = PriceStore(conn).latest("ABC", "NASDAQ")
     assert old is not None and old.price == Decimal("5") and old.day_low is None
+
+
+def test_history_in_a_quote_is_kept_and_a_quote_without_it_adds_nothing() -> None:
+    bars = (
+        DailyBar(date(2026, 12, 3), Decimal(11), Decimal(9), Decimal(10), 100),
+        DailyBar(date(2026, 12, 4), Decimal(12), Decimal(10), Decimal(11), None),
+    )
+    with_history = replace(quote(DEF, "11", "Stooq", eod=True), history=bars)
+    provider = FakeProvider(
+        "Stooq", {"GPW", "NASDAQ"}, {"DEF": with_history, "ABC": quote(ABC, "5", "Stooq", eod=True)}
+    )
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    service = PriceService(
+        [provider], PriceStore(conn), "Europe/Warsaw", lambda: NOW, bars=BarStore(conn)
+    )
+    service.refresh([DEF, ABC])
+    assert BarStore(conn).bars("DEF", "GPW") == list(bars)
+    assert BarStore(conn).bars("ABC", "NASDAQ") == []
+
+
+def test_a_failed_fetch_leaves_the_kept_history_alone() -> None:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    bar = DailyBar(date(2026, 12, 3), Decimal(11), Decimal(9), Decimal(10), 100)
+    BarStore(conn).save_bars("DEF", "GPW", [bar], "Stooq", NOW)
+    down = FakeProvider("Stooq", {"GPW"}, {"DEF": ConnectorError("No.", retryable=True)})
+    PriceService(
+        [down], PriceStore(conn), "Europe/Warsaw", lambda: NOW, bars=BarStore(conn)
+    ).refresh([DEF])
+    assert BarStore(conn).bars("DEF", "GPW") == [bar]

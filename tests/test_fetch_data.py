@@ -144,6 +144,12 @@ def test_prices_and_rates_are_fetched_and_stored() -> None:
     assert dfe and dfe.source == "Stooq" and dfe.price == Decimal("10.5")
     assert FxStore(conn).count() == 1
     assert store.raw_count() == 3
+    # Stooq's two made-up days are kept as history; Finnhub sends only a quote.
+    assert [b.close for b in BarStore(conn).bars("DEF", "GPW")] == [
+        Decimal("10.0"),
+        Decimal("10.5"),
+    ]
+    assert BarStore(conn).bars("ABC", "NASDAQ") == []
     text = report.text()
     assert "2 of 2 prices are up to date." in text
     assert "7 Dec 2026" in text

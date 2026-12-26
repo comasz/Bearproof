@@ -404,7 +404,9 @@ def run_fetch(
         ]
         started = clock()
         try:
-            prices = PriceService(providers, prices_store, timezone, clock).refresh(listings)
+            prices = PriceService(
+                providers, prices_store, timezone, clock, bars=BarStore(conn)
+            ).refresh(listings)
         except Exception as exc:  # one broken step must not stop the exchange rates
             notes.append(_unexpected("The price update", exc))
             failed = True
