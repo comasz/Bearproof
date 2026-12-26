@@ -9,6 +9,7 @@ from bearproof.connectors.cboe_indicators import CBOE_INDICATORS
 from bearproof.connectors.fred_indicators import FRED_INDICATORS
 from bearproof.connectors.http import ConnectorError, Response
 from bearproof.db import Holding, HoldingsRepository, connect, migrate
+from bearproof.db.bars import BarStore
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
@@ -143,6 +144,12 @@ def test_prices_and_rates_are_fetched_and_stored() -> None:
     assert dfe and dfe.source == "Stooq" and dfe.price == Decimal("10.5")
     assert FxStore(conn).count() == 1
     assert store.raw_count() == 3
+    # Stooq's two made-up days are kept as history; Finnhub sends only a quote.
+    assert [b.close for b in BarStore(conn).bars("DEF", "GPW")] == [
+        Decimal("10.0"),
+        Decimal("10.5"),
+    ]
+    assert BarStore(conn).bars("ABC", "NASDAQ") == []
     text = report.text()
     assert "2 of 2 prices are up to date." in text
     assert "7 Dec 2026" in text
@@ -423,6 +430,16 @@ def test_fred_indicators_are_fetched_stored_and_reported() -> None:
     assert run_record and run_record.outcome == "ok"
     assert run_record.summary == "2 of 2 indicators are up to date."
     assert not report.failed
+
+
+def test_sp500_closes_are_kept_for_beta() -> None:
+    conn = setup()
+    transport = FakeTransport(router=router())
+    run_fred(conn, transport, profile=profile_with("sp500_vs_50d"))
+    closes = BarStore(conn).closes("SP500")
+    assert len(closes) == 25  # all the made-up fixture rows
+    wanted = [c for c in transport.calls if "stlouisfed" in c.url]
+    assert wanted[0].params["limit"] == str(load_settings().liquidity.beta_days + 11)
 
 
 def test_the_fred_key_is_never_saved_or_shown() -> None:

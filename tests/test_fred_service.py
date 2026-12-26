@@ -1,6 +1,7 @@
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import pytest
 
@@ -8,6 +9,7 @@ from bearproof.connectors.fred import FredClient
 from bearproof.connectors.fred_service import FredService
 from bearproof.connectors.http import ConnectorError, HttpClient, RateLimiter, Response, RetryPolicy
 from bearproof.db import connect, migrate
+from bearproof.db.bars import BarStore
 from bearproof.db.readings import ReadingStore
 from bearproof.risk.scoring import Threshold
 from bearproof.settings import load_settings
@@ -43,7 +45,14 @@ def conn() -> sqlite3.Connection:
     return c
 
 
-def service(conn: sqlite3.Connection, transport: FakeTransport, key: str = "k") -> FredService:
+def service(
+    conn: sqlite3.Connection,
+    transport: FakeTransport,
+    key: str = "k",
+    *,
+    keep_bars: bool = False,
+    market_days: int = 0,
+) -> FredService:
     clock = FakeClock()
     http = HttpClient(
         transport,
@@ -51,7 +60,13 @@ def service(conn: sqlite3.Connection, transport: FakeTransport, key: str = "k") 
         policy=RetryPolicy(0, 1.0, 1.0),
         sleep=clock.sleep,
     )
-    return FredService(FredClient(http, key), ReadingStore(conn), lambda: NOW)
+    return FredService(
+        FredClient(http, key),
+        ReadingStore(conn),
+        lambda: NOW,
+        bars=BarStore(conn) if keep_bars else None,
+        market_days=market_days,
+    )
 
 
 def router(answers: dict[str, Response | ConnectorError]):  # type: ignore[no-untyped-def]
@@ -217,3 +232,56 @@ def test_a_short_index_history_leaves_out_only_the_indicators_that_need_more(
     problem = by_id["sp500_vs_200d"].problem
     assert by_id["sp500_vs_200d"].reading is None
     assert problem is not None and "too little history" in problem.what
+
+
+def test_sp500_closes_are_kept_as_history_when_a_bar_store_is_given(
+    conn: sqlite3.Connection,
+) -> None:
+    body = observations(("2026-12-17", "6000.5"), ("2026-12-16", "5990"), ("2026-12-15", "5980"))
+    transport = FakeTransport(router=router({"SP500": ok(body)}))
+    report = service(conn, transport, keep_bars=True).refresh({"sp500_vs_50d": "trend"}, LEVELS)
+    closes = BarStore(conn).closes("SP500")
+    assert list(closes) == [date(2026, 12, 15), date(2026, 12, 16), date(2026, 12, 17)]
+    assert closes[date(2026, 12, 17)] == Decimal("6000.5")
+    # Too short for a 50-day average: the indicator fails but the history is still kept.
+    assert report.updated == 0
+
+
+def test_other_series_are_not_kept_as_market_history(conn: sqlite3.Connection) -> None:
+    transport = FakeTransport(
+        router=router({"T10Y2Y": ok(observations(("2026-12-17", "0.40"), ("2026-12-16", "0.38")))})
+    )
+    service(conn, transport, keep_bars=True).refresh({"yield_curve_10y_2y": "economy"}, LEVELS)
+    count = conn.execute("SELECT COUNT(*) FROM market_closes").fetchone()[0]
+    assert count == 0
+
+
+def test_without_a_bar_store_nothing_is_kept(conn: sqlite3.Connection) -> None:
+    body = observations(("2026-12-17", "6000.5"))
+    service(conn, FakeTransport(router=router({"SP500": ok(body)}))).refresh(
+        {"sp500_vs_50d": "trend"}, LEVELS
+    )
+    assert BarStore(conn).closes("SP500") == {}
+
+
+def test_a_failed_fetch_leaves_earlier_closes_in_place(conn: sqlite3.Connection) -> None:
+    BarStore(conn).save_closes("SP500", {date(2026, 12, 1): Decimal(100)}, "FRED", NOW)
+    transport = FakeTransport(router=router({"SP500": ok("{}", 503)}))
+    service(conn, transport, keep_bars=True).refresh({"sp500_vs_50d": "trend"}, LEVELS)
+    assert BarStore(conn).closes("SP500") == {date(2026, 12, 1): Decimal(100)}
+
+
+def test_more_closes_are_asked_for_so_beta_has_enough_days(conn: sqlite3.Connection) -> None:
+    transport = FakeTransport(router=router({"SP500": ok(observations(("2026-12-17", "6000")))}))
+    service(conn, transport, keep_bars=True, market_days=251).refresh(
+        {"sp500_vs_50d": "trend"}, LEVELS
+    )
+    assert transport.calls[0].params["limit"] == "261"
+
+
+def test_the_request_size_never_goes_past_what_fred_allows(conn: sqlite3.Connection) -> None:
+    transport = FakeTransport(router=router({"SP500": ok(observations(("2026-12-17", "6000")))}))
+    service(conn, transport, keep_bars=True, market_days=5000).refresh(
+        {"sp500_vs_50d": "trend"}, LEVELS
+    )
+    assert transport.calls[0].params["limit"] == "1000"

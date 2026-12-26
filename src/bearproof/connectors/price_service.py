@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from bearproof.asof import format_as_of
 from bearproof.connectors.http import ConnectorError
 from bearproof.connectors.prices import PriceProvider, Quote
+from bearproof.db.bars import BarStore
 from bearproof.db.prices import PriceStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.messages import Message
@@ -48,7 +49,10 @@ class PriceService:
         store: PriceStore,
         timezone: str,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        bars: BarStore | None = None,
     ) -> None:
+        self._bars = bars
         self._providers = tuple(providers)
         self._store = store
         self._timezone = timezone
@@ -78,6 +82,10 @@ class PriceService:
                     disabled[provider.name] = exc.plain
                 continue
             self._store.save_quote(quote, now)
+            if self._bars is not None and quote.history:
+                self._bars.save_bars(
+                    listing.ticker, listing.exchange, quote.history, provider.name, now
+                )
             return PriceResult(listing, quote, stale=False)
         return self._fallback(listing, reasons)
 

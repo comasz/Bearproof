@@ -144,10 +144,35 @@ def test_stooq_uses_last_two_bars_whatever_the_order() -> None:
     assert transport.calls[0].params == {
         "s": "def.pl",
         "i": "d",
-        "d1": "20261123",
+        "d1": "20251102",
         "d2": "20261207",
     }
     assert raw[0][:3] == ("Stooq", "daily def.pl", 200)
+
+
+def test_stooq_keeps_the_days_it_sent_as_history_oldest_first() -> None:
+    quote = stooq(FakeTransport([ok(STOOQ_CSV)])).fetch(Listing("DEF", "Def SA", "GPW"), NOW)
+    assert [b.day.day for b in quote.history] == [1, 3, 4]
+    last = quote.history[-1]
+    assert (last.high, last.low, last.close, last.volume) == (
+        Decimal(12),
+        Decimal(10),
+        Decimal("11.55"),
+        2500,
+    )
+
+
+def test_stooq_history_leaves_out_unusable_days_but_keeps_the_price() -> None:
+    body = (
+        "Date,Open,High,Low,Close,Volume\n"
+        "2026-12-01,1,2,1,1.5,10\n"
+        "2026-12-02,1,,1,1.5,10\n"  # no high
+        "2026-12-03,1,1,2,1.5,10\n"  # high below low
+        "2026-12-04,1,2,1,1.5,n/a\n"  # volume unknown: the day is still usable
+    )
+    quote = stooq(FakeTransport([ok(body)])).fetch(ABC, NOW)
+    assert [(b.day.day, b.volume) for b in quote.history] == [(1, 10), (4, None)]
+    assert quote.price == Decimal("1.5")
 
 
 def test_stooq_single_bar_has_no_change() -> None:

@@ -13,13 +13,23 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from bearproof.connectors.fred import FredClient, FredSeries
-from bearproof.connectors.fred_indicators import FRED_INDICATORS, reading_from_series, series_needed
+from bearproof.connectors.fred import MAX_OBSERVATIONS, FredClient, FredSeries
+from bearproof.connectors.fred_indicators import (
+    FRED_INDICATORS,
+    SOURCE_NAME,
+    reading_from_series,
+    series_needed,
+)
 from bearproof.connectors.http import ConnectorError
+from bearproof.db.bars import BarStore
 from bearproof.db.readings import ReadingStore
 from bearproof.messages import Message
 from bearproof.risk.readings import IndicatorReading, ReadingError
 from bearproof.risk.scoring import Threshold
+
+# Series that are a market index: their closes are also kept as daily history, which is what a
+# holding's beta is measured against.
+MARKET_CLOSE_SERIES = frozenset({"SP500"})
 
 _RETRY = "Nothing, unless this lasts more than a day. The check will retry by itself."
 
@@ -49,10 +59,16 @@ class FredService:
         client: FredClient,
         store: ReadingStore,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        bars: BarStore | None = None,
+        market_days: int = 0,
     ) -> None:
+        """``bars`` keeps the index closes; ``market_days`` is how many closes to ask for."""
         self._client = client
         self._store = store
         self._clock = clock
+        self._bars = bars
+        self._market_days = market_days
 
     def refresh(
         self, expected: Mapping[str, str], thresholds: Mapping[str, Threshold]
@@ -80,18 +96,34 @@ class FredService:
                 continue
             now = self._clock()
             try:
-                series = self._client.fetch_series(series_id, now, count=counts[series_id])
+                series = self._client.fetch_series(
+                    series_id, now, count=self._count(series_id, counts)
+                )
             except ConnectorError as exc:
                 if exc.systemic:
                     stopped = exc.plain
                 for indicator_id in members:
                     results[indicator_id] = self._failed(indicator_id, exc.plain)
                 continue
+            self._keep_closes(series, now)
             for indicator_id in members:
                 results[indicator_id] = self._save(
                     indicator_id, series, thresholds[indicator_id], wanted[indicator_id], now
                 )
         return FredReport(tuple(results[i] for i in sorted(results)), stopped)
+
+    def _count(self, series_id: str, counts: Mapping[str, int]) -> int:
+        count = counts[series_id]
+        if self._bars is not None and series_id in MARKET_CLOSE_SERIES:
+            count = max(count, self._market_days)
+        return min(count, MAX_OBSERVATIONS)
+
+    def _keep_closes(self, series: FredSeries, now: datetime) -> None:
+        """Keep an index series' closes as daily history. Unusable values are left out."""
+        if self._bars is None or series.series_id not in MARKET_CLOSE_SERIES:
+            return
+        closes = {o.day: o.value for o in series.observations if o.value > 0}
+        self._bars.save_closes(series.series_id, closes, SOURCE_NAME, now)
 
     def _save(
         self, indicator_id: str, series: FredSeries, threshold: Threshold, group: str, now: datetime

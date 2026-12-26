@@ -165,6 +165,30 @@ _DAY_LOW = """
 ALTER TABLE latest_prices ADD COLUMN day_low TEXT;
 """
 
+_DAILY_BARS = """
+CREATE TABLE daily_bars (
+    ticker      TEXT NOT NULL,
+    exchange    TEXT NOT NULL,
+    day         TEXT NOT NULL,
+    high        TEXT NOT NULL,
+    low         TEXT NOT NULL,
+    close       TEXT NOT NULL,
+    volume      INTEGER CHECK (volume IS NULL OR volume >= 0),
+    source      TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, exchange, day)
+);
+
+CREATE TABLE market_closes (
+    series      TEXT NOT NULL,
+    day         TEXT NOT NULL,
+    close       TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (series, day)
+);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _HOLDINGS),
     (2, _PRICES),
@@ -174,6 +198,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (6, _INDICATOR_READINGS),
     (7, _RISK_HISTORY),
     (8, _DAY_LOW),
+    (9, _DAILY_BARS),
 )
 
 
