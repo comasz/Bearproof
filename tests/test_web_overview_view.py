@@ -96,6 +96,28 @@ def test_stop_market_order_and_missing_suggestion() -> None:
     assert "No suggestion yet" in text
 
 
+def test_a_missing_suggestion_gives_its_reason_in_plain_words_and_escaped() -> None:
+    data = sample.sample_overview(NOW)
+    note = "The stored price is out of date <check it>."
+    row = replace(data.holdings[0], stop_trigger=None, stop_limit=None, stop_note=note)
+    html = render(replace(data, holdings=(row,)))
+    assert "The stored price is out of date &lt;check it&gt;." in html
+    assert "<check it>" not in html
+
+
+def test_stop_prices_use_the_number_of_decimals_of_the_suggestion() -> None:
+    data = sample.sample_overview(NOW)
+    row = replace(
+        data.holdings[0],
+        price=Decimal("0.5"),
+        stop_trigger=Decimal("0.4900"),
+        stop_limit=Decimal("0.4557"),
+        stop_decimals=4,
+    )
+    text = text_of(render(replace(data, holdings=(row,))))
+    assert "Trigger 0.4900, Limit 0.4557" in text
+
+
 def test_changes_use_a_real_minus_and_a_plus() -> None:
     text = text_of(render())
     assert "−1.8%" in text

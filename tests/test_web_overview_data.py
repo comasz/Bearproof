@@ -13,6 +13,7 @@ import pytest
 from bearproof.connectors.fx import NbpRate
 from bearproof.connectors.prices import Quote
 from bearproof.db import connect, migrate
+from bearproof.db.bars import BarStore
 from bearproof.db.fx import FxStore
 from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
@@ -21,6 +22,7 @@ from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.catalogue import DEFAULT_INDICATORS
 from bearproof.risk.history import DailyScore, GroupDay
+from bearproof.risk.liquidity import DailyBar
 from bearproof.risk.profile import Profile, ProfileError, parse_profile
 from bearproof.risk.readings import IndicatorReading, Score
 from bearproof.settings import Settings, load_settings
@@ -300,7 +302,7 @@ def test_holdings_are_valued_in_the_base_currency_from_stored_prices(
     assert dee.day_change_percent is None
     assert (abc.price, abc.price_currency, abc.entered_by_hand) == (D("50.00"), "USD", False)
     assert dee.entered_by_hand
-    assert (abc.risk_label, abc.stop_is_set, abc.stop_trigger) == (None, None, None)
+    assert (abc.risk_label, abc.stop_is_set) == (None, None)
     assert data.rates_as_of == datetime(2026, 12, 19, tzinfo=UTC)
     assert data.unvalued == ()
 
@@ -311,6 +313,77 @@ def test_london_pence_are_shown_as_pounds(conn: sqlite3.Connection, settings: Se
     PriceStore(conn).save_quote(quote("ABC", "LSE", "250.0"), NOW)
     row = build_overview(conn, settings, NOW).holdings[0]
     assert (row.price, row.value) == (D("2.5"), D("125.0"))
+
+
+def test_a_suggested_stop_is_worked_out_from_the_stored_price_and_low(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    PriceStore(conn).save_quote(replace(quote("ABC", "NYSE", "40.55"), day_low=D("39.50")), NOW)
+    row = build_overview(conn, settings, NOW).holdings[0]
+    # No kind is stored for the holding yet, so the 7% buffer applies: 39.30 less 7%.
+    assert (row.stop_trigger, row.stop_limit, row.stop_note) == (D("39.30"), D("36.55"), "")
+    assert round(row.stop_distance_percent or 0, 1) == D("3.1")
+    assert row.stop_is_set is None  # whether a stop is set is not tracked yet
+
+
+def test_a_price_that_is_out_of_date_gets_no_stop_and_the_reason(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    old = quote("ABC", "NYSE", "50.00", as_of=NOW - timedelta(days=9))
+    PriceStore(conn).save_quote(old, NOW)
+    row = build_overview(conn, settings, NOW).holdings[0]
+    assert row.stop_trigger is None
+    assert "out of date" in row.stop_note
+    assert "No suggestion yet" not in overview_view.render_overview(
+        build_overview(conn, settings, NOW), NOW, "UTC"
+    )
+
+
+def test_london_stops_are_in_pounds_like_the_price(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, GBP="5.00")
+    own(conn, "ABC", "LSE", "GBP", "10")
+    PriceStore(conn).save_quote(quote("ABC", "LSE", "250.0"), NOW)
+    row = build_overview(conn, settings, NOW).holdings[0]
+    assert (row.price, row.stop_trigger) == (D("2.5"), D("2.45"))
+
+
+def test_thin_trading_comes_from_the_stored_daily_bars(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "10")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "50.00"), NOW)
+    prices.save_quote(quote("DEF", "NYSE", "50.00"), NOW)
+    days = [date(2026, 12, 1) + timedelta(days=i) for i in range(10)]
+    BarStore(conn).save_bars(
+        "ABC", "NYSE", [DailyBar(d, D(51), D(49), D(50), 1_000) for d in days], "Example", NOW
+    )
+    BarStore(conn).save_bars(
+        "DEF", "NYSE", [DailyBar(d, D(51), D(49), D(50), 900_000) for d in days], "Example", NOW
+    )
+    thin, busy = build_overview(conn, settings, NOW).holdings
+    assert (thin.ticker, thin.thin_trading) == ("ABC", True)
+    assert (busy.ticker, busy.thin_trading) == ("DEF", False)
+    # A thinly traded holding gets the widest buffer: 10% below the trigger of 49.00.
+    assert thin.stop_limit == D("44.10")
+    assert busy.stop_limit == D("45.57")
+
+
+def test_a_holding_with_no_bars_is_not_called_thin(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    PriceStore(conn).save_quote(quote("ABC", "NYSE", "50.00"), NOW)
+    assert build_overview(conn, settings, NOW).holdings[0].thin_trading is False
 
 
 def test_a_holding_without_a_price_or_a_rate_is_listed_with_the_reason_and_left_out_of_totals(

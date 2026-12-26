@@ -116,9 +116,10 @@ def _actions(data: OverviewData) -> str:
 
 def _stop(row: HoldingRow) -> str:
     if row.stop_trigger is None:
-        return '<span class="muted">No suggestion yet</span>'
-    trigger = f"Trigger {row.stop_trigger:,.2f}"
-    limit = f"Limit {row.stop_limit:,.2f}" if row.stop_limit is not None else "no limit"
+        return f'<span class="muted">{escape(row.stop_note or "No suggestion yet")}</span>'
+    places = row.stop_decimals
+    trigger = f"Trigger {row.stop_trigger:,.{places}f}"
+    limit = f"Limit {row.stop_limit:,.{places}f}" if row.stop_limit is not None else "no limit"
     return f"{trigger}, {limit}"
 
 

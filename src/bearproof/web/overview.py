@@ -54,6 +54,8 @@ class HoldingRow:
     price_max_age: timedelta
     stop_trigger: Decimal | None = None
     stop_limit: Decimal | None = None  # None with a trigger means a stop market order
+    stop_decimals: int = 2  # decimals the stop prices are written with
+    stop_note: str = ""  # why there is no suggested stop, when there is none
     stop_is_set: bool | None = False  # None when stops are not tracked yet
     thin_trading: bool = False
     entered_by_hand: bool = False
