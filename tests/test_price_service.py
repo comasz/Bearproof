@@ -186,6 +186,6 @@ def test_a_database_from_before_the_low_was_kept_keeps_its_prices(monkeypatch) -
     )
     conn.commit()
     monkeypatch.undo()
-    assert migrate(conn) == 8
+    assert migrate(conn) == migrations.MIGRATIONS[-1][0]
     old = PriceStore(conn).latest("ABC", "NASDAQ")
     assert old is not None and old.price == Decimal("5") and old.day_low is None

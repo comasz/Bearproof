@@ -57,6 +57,7 @@ from bearproof.connectors.prices import (
     StooqClient,
 )
 from bearproof.db import DatabaseError, HoldingsRepository, connect, migrate
+from bearproof.db.bars import BarStore
 from bearproof.db.fx import FxStore
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
@@ -480,6 +481,8 @@ def run_fetch(
                     ),
                     ReadingStore(conn),
                     clock,
+                    bars=BarStore(conn),
+                    market_days=settings.liquidity.beta_days + 1,
                 ).refresh(setup.expected, setup.risk.thresholds)
             except Exception as exc:
                 notes.append(_unexpected("The economy and credit update", exc))
