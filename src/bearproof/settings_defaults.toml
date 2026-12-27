@@ -297,3 +297,15 @@ beta_days = 250
 beta_min_returns = 60
 # A return that spans more than this many calendar days (a gap in the data) is left out.
 beta_max_gap_days = 5
+
+[themes]
+# Theme tags that mark broad index and country funds. They get the narrowest limit buffer and
+# are never pointed out as a concentration. Tags are lower case, with single spaces.
+broad_tags = ["broad index", "country fund"]
+# Theme tags that mark crypto-linked and other speculative holdings: the widest limit buffer.
+speculative_tags = ["crypto-linked"]
+# A theme that holds at least this percent of the portfolio is pointed out. A starting point
+# to adjust, not advice.
+concentration_warn_percent = 40.0
+# Most theme tags one holding can carry.
+max_tags_per_holding = 6

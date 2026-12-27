@@ -10,7 +10,7 @@ import math
 import os
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any, TypeVar
@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 from bearproof.risk.bands import BandError, BandLevels
 from bearproof.risk.readings import is_valid_id
 from bearproof.risk.scoring import DIRECTIONS, ScoringError, Threshold
+from bearproof.risk.themes import ThemeError, normalise_tag
 
 ENV_PREFIX = "BEARPROOF_"
 SETTINGS_FILE_ENV = "BEARPROOF_SETTINGS_FILE"
@@ -127,6 +128,19 @@ class StopSettings:
 
 
 @dataclass(frozen=True)
+class ThemeSettings:
+    # Tags (see the theme tags on a holding) that mark broad index and country funds. They get
+    # the narrow limit buffer and are never counted as a concentration.
+    broad_tags: tuple[str, ...]
+    # Tags that mark crypto-linked and other speculative holdings: the widest limit buffer.
+    speculative_tags: tuple[str, ...]
+    # A theme holding at least this percent of the portfolio is pointed out.
+    concentration_warn_percent: float
+    # Most tags one holding can carry.
+    max_tags_per_holding: int
+
+
+@dataclass(frozen=True)
 class LiquiditySettings:
     # Average daily volume (shares) below which a holding is tagged as thinly traded.
     thin_volume_shares: int
@@ -172,6 +186,7 @@ class Settings:
     risk: RiskSettings
     stops: StopSettings
     liquidity: LiquiditySettings
+    themes: ThemeSettings
 
 
 @dataclass(frozen=True)
@@ -220,8 +235,11 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str) -> T:
     kwargs: dict[str, Any] = {}
     for f in fields(cls):  # type: ignore[arg-type]
         raw = data[f.name]
-        expected = {"bool": bool, "str": str, "int": int, "float": float}[str(f.type)]
         where = f"{path}.{f.name}"
+        if str(f.type) == "tuple[str, ...]":
+            kwargs[f.name] = _text_list(raw, where)
+            continue
+        expected = {"bool": bool, "str": str, "int": int, "float": float}[str(f.type)]
         if expected is float and isinstance(raw, int) and not isinstance(raw, bool):
             raw = float(raw)
         if type(raw) is not expected:
@@ -230,6 +248,12 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str) -> T:
             )
         kwargs[f.name] = raw
     return cls(**kwargs)
+
+
+def _text_list(raw: object, where: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise SettingsError(f"Setting '{where}' should be a list of words in quotes.")
+    return tuple(raw)
 
 
 def build_thresholds(raw_section: Mapping[str, Any], section: str) -> dict[str, Threshold]:
@@ -404,6 +428,7 @@ def _validate(settings: Settings) -> None:
     _validate_web(settings.web)
     _validate_stops(settings.stops)
     _validate_liquidity(settings.liquidity)
+    _validate_themes(settings.themes)
 
 
 def _validate_risk(r: RiskSettings) -> None:
@@ -462,6 +487,38 @@ def _validate_liquidity(lq: LiquiditySettings) -> None:
         )
     if not 1 <= lq.beta_max_gap_days <= 30:
         raise SettingsError("Setting 'liquidity.beta_max_gap_days' must be between 1 and 30.")
+
+
+def _clean_tags(where: str, tags: tuple[str, ...]) -> tuple[str, ...]:
+    try:
+        return tuple(dict.fromkeys(normalise_tag(tag) for tag in tags))
+    except ThemeError as exc:
+        raise SettingsError(f"Setting '{where}': {exc}") from exc
+
+
+def _build_themes(data: Mapping[str, Any]) -> ThemeSettings:
+    """Build the theme settings with the tags written in their cleaned form."""
+    raw = _build(ThemeSettings, data, "themes")
+    return replace(
+        raw,
+        broad_tags=_clean_tags("themes.broad_tags", raw.broad_tags),
+        speculative_tags=_clean_tags("themes.speculative_tags", raw.speculative_tags),
+    )
+
+
+def _validate_themes(th: ThemeSettings) -> None:
+    if not 0 < th.concentration_warn_percent <= 100:
+        raise SettingsError(
+            "Setting 'themes.concentration_warn_percent' must be above 0 and at most 100."
+        )
+    if not 1 <= th.max_tags_per_holding <= 20:
+        raise SettingsError("Setting 'themes.max_tags_per_holding' must be between 1 and 20.")
+    both = set(th.broad_tags) & set(th.speculative_tags)
+    if both:
+        raise SettingsError(
+            f"The tag '{sorted(both)[0]}' is in both 'themes.broad_tags' and "
+            "'themes.speculative_tags'. A tag can mark only one of them."
+        )
 
 
 def _validate_web(w: WebSettings) -> None:
@@ -528,6 +585,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         risk=_build_risk(data["risk"]),
         stops=_build(StopSettings, data["stops"], "stops"),
         liquidity=_build(LiquiditySettings, data["liquidity"], "liquidity"),
+        themes=_build_themes(data["themes"]),
     )
     _validate(settings)
     return settings
