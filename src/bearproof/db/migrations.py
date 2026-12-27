@@ -189,6 +189,15 @@ CREATE TABLE market_closes (
 );
 """
 
+_HOLDING_THEMES = """
+CREATE TABLE holding_themes (
+    holding_id INTEGER NOT NULL REFERENCES holdings (id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL,
+    position   INTEGER NOT NULL,
+    PRIMARY KEY (holding_id, tag)
+);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _HOLDINGS),
     (2, _PRICES),
@@ -199,6 +208,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (7, _RISK_HISTORY),
     (8, _DAY_LOW),
     (9, _DAILY_BARS),
+    (10, _HOLDING_THEMES),
 )
 
 
