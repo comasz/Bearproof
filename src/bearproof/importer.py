@@ -1,7 +1,9 @@
 """Bulk import of holdings from a CSV file.
 
 Columns (header row required, any order, extra columns ignored): ``ticker``, ``exchange``,
-``quantity``, ``avg_cost``, ``purchase_date``, ``notes``. A blank quantity means watch only.
+``quantity``, ``avg_cost``, ``purchase_date``, ``notes``, ``themes``. A blank quantity means
+watch only. ``themes`` holds theme tags separated by semicolons or commas, such as
+``semiconductors; growth``.
 The exchange may be left out when the ticker carries a suffix such as ``ABC.TO``.
 
 Parsing never touches the database. ``parse_holdings_csv`` returns a preview that lists the
@@ -18,10 +20,13 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from bearproof.db.holdings import Holding, HoldingsRepository
+from bearproof.db.themes import ThemeStore
+from bearproof.risk.themes import HARD_MAX_TAGS, parse_tags
 from bearproof.tickers import get_exchange, split_symbol
 
 REQUIRED_COLUMNS = ("ticker",)
 KNOWN_COLUMNS = ("ticker", "exchange", "quantity", "avg_cost", "purchase_date", "notes")
+THEMES_COLUMN = "themes"
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,8 @@ class RowProblem:
 class ImportPreview:
     holdings: list[Holding] = field(default_factory=list)
     problems: list[RowProblem] = field(default_factory=list)
+    # Theme tags of the good rows that had any, by (ticker, exchange).
+    themes: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -107,7 +114,7 @@ def build_holding(
     )
 
 
-def parse_holdings_csv(text: str) -> ImportPreview:
+def parse_holdings_csv(text: str, max_tags: int = HARD_MAX_TAGS) -> ImportPreview:
     reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
     if reader.fieldnames is None:
         raise ValueError("The file is empty. Export your holdings with a header row.")
@@ -131,7 +138,8 @@ def parse_holdings_csv(text: str) -> ImportPreview:
             continue
         try:
             holding = build_holding(**{c: cell(row, c) for c in KNOWN_COLUMNS})
-        except ValueError as exc:
+            tags = parse_tags(cell(row, THEMES_COLUMN), max_tags)
+        except ValueError as exc:  # ThemeError is a ValueError
             preview.problems.append(RowProblem(line, str(exc)))
             continue
         key = (holding.ticker, holding.exchange)
@@ -146,16 +154,32 @@ def parse_holdings_csv(text: str) -> ImportPreview:
             continue
         seen[key] = line
         preview.holdings.append(holding)
+        if tags:
+            preview.themes[key] = tags
     return preview
 
 
-def import_holdings(repo: HoldingsRepository, preview: ImportPreview) -> ImportResult:
-    """Save the good rows. Rows already in the list are skipped and reported, not overwritten."""
+def import_holdings(
+    repo: HoldingsRepository,
+    preview: ImportPreview,
+    themes: ThemeStore | None = None,
+    max_tags: int = HARD_MAX_TAGS,
+) -> ImportResult:
+    """Save the good rows. Rows already in the list are skipped and reported, not overwritten.
+
+    With a ``themes`` store the tags of each saved row are kept too; a row that was skipped
+    keeps the tags it already has.
+    """
     added: list[Holding] = []
     skipped = list(preview.problems)
     for holding in preview.holdings:
         try:
-            added.append(repo.add(holding))
+            saved = repo.add(holding)
         except ValueError as exc:
             skipped.append(RowProblem(0, str(exc)))
+            continue
+        added.append(saved)
+        tags = preview.themes.get((saved.ticker, saved.exchange))
+        if themes is not None and tags and saved.id is not None:
+            themes.set_tags(saved.id, tags, max_tags)
     return ImportResult(added=added, skipped=skipped)

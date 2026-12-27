@@ -18,7 +18,7 @@ from typing import Any, TypeVar
 from bearproof.risk.bands import BandError, BandLevels
 from bearproof.risk.readings import is_valid_id
 from bearproof.risk.scoring import DIRECTIONS, ScoringError, Threshold
-from bearproof.risk.themes import ThemeError, normalise_tag
+from bearproof.risk.themes import HARD_MAX_TAGS, ThemeError, normalise_tag
 
 ENV_PREFIX = "BEARPROOF_"
 SETTINGS_FILE_ENV = "BEARPROOF_SETTINGS_FILE"
@@ -511,8 +511,10 @@ def _validate_themes(th: ThemeSettings) -> None:
         raise SettingsError(
             "Setting 'themes.concentration_warn_percent' must be above 0 and at most 100."
         )
-    if not 1 <= th.max_tags_per_holding <= 20:
-        raise SettingsError("Setting 'themes.max_tags_per_holding' must be between 1 and 20.")
+    if not 1 <= th.max_tags_per_holding <= HARD_MAX_TAGS:
+        raise SettingsError(
+            f"Setting 'themes.max_tags_per_holding' must be between 1 and {HARD_MAX_TAGS}."
+        )
     both = set(th.broad_tags) & set(th.speculative_tags)
     if both:
         raise SettingsError(

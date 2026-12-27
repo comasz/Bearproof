@@ -13,8 +13,9 @@ from bearproof.connectors.fred_service import MARKET_CLOSE_SERIES
 from bearproof.connectors.prices import Quote
 from bearproof.db import connect, migrate
 from bearproof.db.bars import BarStore
-from bearproof.db.holdings import Holding
+from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
+from bearproof.db.themes import ThemeStore
 from bearproof.risk.holding_analysis import (
     BETA_MARKET_SERIES,
     HoldingAnalysis,
@@ -123,7 +124,7 @@ def test_an_unknown_kind_uses_the_middle_buffer_and_says_so() -> None:
     assert result.stop.limit == D("36.55")  # 7% below the trigger of 39.30
     assert result.kind_assumed
     assert result.stop_kind is StopKind.SECTOR
-    assert "kind of this holding is not set" in result.notes[0]
+    assert "no theme tags" in result.notes[0]
 
 
 def test_thin_trading_is_tagged_and_gets_the_widest_buffer() -> None:
@@ -302,3 +303,64 @@ def test_building_the_analysis_changes_nothing(conn: sqlite3.Connection) -> None
 
 def test_the_beta_series_is_one_the_fred_refresh_keeps() -> None:
     assert BETA_MARKET_SERIES in MARKET_CLOSE_SERIES
+
+
+# --- the kind of holding from its theme tags ---------------------------------------------
+
+
+def saved_holding(conn: sqlite3.Connection) -> Holding:
+    saved = HoldingsRepository(conn).add(store_everything(conn))
+    return saved
+
+
+def test_a_broad_index_tag_gives_the_narrow_buffer(conn: sqlite3.Connection) -> None:
+    holding = saved_holding(conn)
+    assert holding.id is not None
+    ThemeStore(conn).set_tags(holding.id, ["Broad Index"], 6)
+    result = build_holding_analysis(conn, SETTINGS, holding, NOW)
+    assert result.stop_kind is StopKind.BROAD
+    assert result.kind_assumed is False
+    assert result.stop is not None
+    assert (result.stop.trigger, result.stop.limit) == (D("39.30"), D("37.34"))  # 5% buffer
+
+
+def test_a_crypto_linked_tag_gives_the_widest_buffer(conn: sqlite3.Connection) -> None:
+    holding = saved_holding(conn)
+    assert holding.id is not None
+    ThemeStore(conn).set_tags(holding.id, ["crypto-linked"], 6)
+    result = build_holding_analysis(conn, SETTINGS, holding, NOW)
+    assert result.stop_kind is StopKind.SPECULATIVE
+    assert result.stop is not None and result.stop.limit == D("35.37")  # 10% buffer
+
+
+def test_any_other_tag_is_a_sector_holding_and_not_assumed(conn: sqlite3.Connection) -> None:
+    holding = saved_holding(conn)
+    assert holding.id is not None
+    ThemeStore(conn).set_tags(holding.id, ["semiconductors"], 6)
+    result = build_holding_analysis(conn, SETTINGS, holding, NOW)
+    assert result.stop_kind is StopKind.SECTOR
+    assert result.kind_assumed is False
+    assert result.notes == ()
+
+
+def test_no_tags_still_assumes_the_middle_buffer_and_says_so(conn: sqlite3.Connection) -> None:
+    holding = saved_holding(conn)
+    result = build_holding_analysis(conn, SETTINGS, holding, NOW)
+    assert result.stop_kind is StopKind.SECTOR
+    assert result.kind_assumed is True
+    assert "no theme tags" in result.notes[0]
+
+
+def test_an_explicit_kind_beats_the_tags(conn: sqlite3.Connection) -> None:
+    holding = saved_holding(conn)
+    assert holding.id is not None
+    ThemeStore(conn).set_tags(holding.id, ["crypto-linked"], 6)
+    result = build_holding_analysis(conn, SETTINGS, holding, NOW, kind=StopKind.BROAD)
+    assert result.stop_kind is StopKind.BROAD
+
+
+def test_a_thin_holding_stays_speculative_whatever_its_tags(conn: sqlite3.Connection) -> None:
+    saved = HoldingsRepository(conn).add(store_everything(conn, volume=1000))
+    assert saved.id is not None
+    ThemeStore(conn).set_tags(saved.id, ["broad index"], 6)
+    assert build_holding_analysis(conn, SETTINGS, saved, NOW).stop_kind is StopKind.SPECULATIVE

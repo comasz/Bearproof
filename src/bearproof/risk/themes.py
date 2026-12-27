@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 
 MAX_TAG_LENGTH = 40
+# The most tags a holding can ever carry; ``themes.max_tags_per_holding`` can only lower it.
+HARD_MAX_TAGS = 20
 
 _SEPARATORS = re.compile(r"[;,]")
 _SPACES = re.compile(r"[\s_]+")
