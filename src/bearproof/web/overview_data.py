@@ -19,8 +19,10 @@ from bearproof.db.holdings import HoldingsRepository
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.db.themes import ThemeStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.bands import BAND_NAMES
+from bearproof.risk.concentration import ThemeConcentration, theme_concentration
 from bearproof.risk.history import DailyScore
 from bearproof.risk.holding_analysis import build_holding_analysis
 from bearproof.risk.profile import Profile, ProfileError, apply_profile
@@ -225,6 +227,7 @@ def _actions(
     banner: RiskBanner | None,
     rows: tuple[HoldingRow, ...],
     unvalued: tuple[str, ...],
+    concentration: ThemeConcentration,
     now: datetime,
 ) -> tuple[str, ...]:
     actions: list[str] = []
@@ -241,6 +244,8 @@ def _actions(
     stale = sorted(r.ticker for r in rows if asof.is_stale(r.price_as_of, r.price_max_age, now))
     if stale:
         actions.append(f"The price of {', '.join(stale)} is out of date. Check it in your broker.")
+    if concentration.warnings:
+        actions.append(concentration.warnings[0])
     return tuple(actions[:MAX_ACTIONS])
 
 
@@ -297,13 +302,16 @@ def build_overview(
         elif item.problem:
             unvalued.append(item.problem)
     shown = tuple(rows)
+    concentration = theme_concentration(
+        portfolio.holdings, ThemeStore(conn).all_tags(), settings.themes
+    )
     readings = ReadingStore(conn).latest_all()
     table, table_problem = _indicators(readings, settings, now, load_profile)
     return OverviewData(
         is_sample=False,
         base_currency=base,
         banner=banner,
-        actions=_actions(banner, shown, tuple(unvalued), now),
+        actions=_actions(banner, shown, tuple(unvalued), concentration, now),
         holdings=shown,
         key_dates=(),
         tiles=_tiles(readings, settings.risk, now, settings.congress.enabled),
@@ -315,4 +323,5 @@ def build_overview(
         rates_max_age=timedelta(days=settings.fx.stale_after_days),
         indicators=table,
         indicators_problem=table_problem,
+        concentration=concentration,
     )

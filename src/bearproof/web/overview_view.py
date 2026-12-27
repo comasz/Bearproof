@@ -7,6 +7,7 @@ from decimal import Decimal
 from html import escape
 
 from bearproof import asof
+from bearproof.web.concentration_panel import render_concentration
 from bearproof.web.history_chart import HistoryChart, render_history
 from bearproof.web.indicator_table import render_indicator_table
 from bearproof.web.overview import (
@@ -296,6 +297,11 @@ def _indicators_panel(data: OverviewData, now: datetime, timezone: str) -> str:
     return f"<details><summary>All indicators</summary>\n{inner}</details>"
 
 
+def _concentration_panel(data: OverviewData) -> str:
+    inner = render_concentration(data.concentration, data.base_currency)
+    return f"<details><summary>Concentration by theme</summary>\n{inner}</details>"
+
+
 def _details(
     data: OverviewData,
     history: HistoryChart | None,
@@ -308,6 +314,7 @@ def _details(
         panels.append(("Congress trades", "Recent trades by members of Congress."))
     body = (
         _indicators_panel(data, now, timezone)
+        + _concentration_panel(data)
         + _history_panel(history, open_history)
         + "".join(
             f"<details><summary>{escape(title)}</summary>"

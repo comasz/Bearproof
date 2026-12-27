@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from bearproof.db import HoldingsRepository, connect, migrate
+from bearproof.db.themes import ThemeStore
 from bearproof.importer import build_holding, import_holdings, parse_holdings_csv
 
 CSV = """ticker,exchange,quantity,avg_cost,purchase_date,notes
@@ -71,3 +72,57 @@ def test_import_skips_existing_rows() -> None:
     assert [h.ticker for h in result.added] == ["DEF", "GHI"]
     assert len(result.skipped) == 1 and "already in your list" in result.skipped[0].message
     assert len(repo.list_all()) == 3
+
+
+THEMED = """ticker,exchange,quantity,themes
+ABC,NYSE,10,"Semiconductors; AI"
+DEF,NYSE,5,broad index
+GHI,NYSE,,
+"""
+
+
+def test_theme_tags_are_read_cleaned_and_kept() -> None:
+    preview = parse_holdings_csv(THEMED)
+    assert preview.problems == []
+    assert preview.themes == {
+        ("ABC", "NYSE"): ("semiconductors", "ai"),
+        ("DEF", "NYSE"): ("broad index",),
+    }
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    repo = HoldingsRepository(conn)
+    themes = ThemeStore(conn)
+    result = import_holdings(repo, preview, themes)
+    ids = {h.ticker: h.id for h in result.added}
+    assert ids["ABC"] is not None and ids["GHI"] is not None
+    assert themes.tags(ids["ABC"]) == ("semiconductors", "ai")
+    assert themes.tags(ids["GHI"]) == ()
+
+
+def test_a_bad_theme_tag_skips_only_that_row_and_says_why() -> None:
+    preview = parse_holdings_csv("ticker,exchange,themes\nABC,NYSE,oil/gas\nDEF,NYSE,energy\n")
+    assert [h.ticker for h in preview.holdings] == ["DEF"]
+    assert preview.problems[0].line == 2
+    assert "letters, digits, spaces and hyphens" in preview.problems[0].message
+
+
+def test_too_many_tags_in_a_row_are_refused() -> None:
+    preview = parse_holdings_csv("ticker,exchange,themes\nABC,NYSE,a;b;c\n", max_tags=2)
+    assert preview.holdings == []
+    assert "at most 2" in preview.problems[0].message
+
+
+def test_a_skipped_row_keeps_the_tags_it_already_has() -> None:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    repo = HoldingsRepository(conn)
+    themes = ThemeStore(conn)
+    existing = repo.add(build_holding("ABC", "NYSE", "1"))
+    assert existing.id is not None
+    themes.set_tags(existing.id, ["energy"], 6)
+    import_holdings(repo, parse_holdings_csv(THEMED), themes)
+    assert themes.tags(existing.id) == ("energy",)
+
+
+def test_without_a_themes_column_nothing_changes() -> None:
+    assert parse_holdings_csv(CSV).themes == {}

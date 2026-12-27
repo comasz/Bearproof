@@ -89,6 +89,7 @@ button.link {
 }
 
 .notice.info { border-left-color: var(--accent); }
+.notice.warn { border-left-color: var(--watch); }
 
 header.bar {
   display: flex;

@@ -60,7 +60,7 @@ The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a
 **Adding a stock:**
 
 - A search box that finds tickers by symbol or company name across exchanges (US, TSX, Warsaw GPW, XETRA, London and others). The result shows the exchange and currency so the owner picks the right listing (for example TSLA in New York versus the TSLA CDR in Toronto).
-- Fields: ticker, exchange, quantity (blank means watch only), average cost per share, purchase date, notes.
+- Fields: ticker, exchange, quantity (blank means watch only), average cost per share, purchase date, notes, theme tags (optional).
 - Bulk import from a CSV file with the same columns. A read-only broker sync can be added later through the bot's broker layer.
 - Edit and delete from the same row. Every change is kept in a history log.
 
@@ -113,8 +113,17 @@ The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a
 - The liquidity check and beta read the listing's stored daily bars and the stored S&P 500 closes. A thinly traded holding gets the widest limit buffer; a heavily traded one gets a stop market order with no limit.
 - The stop comes from the latest stored price. Today's low is used only when that price is an end-of-day one, because an intraday low can still fall; with an intraday price only the 2% rule is used and the note says it will be worked out again after the close. London prices are turned into pounds first, so the stop is in the same unit as the price shown.
 - A price that is missing, older than `web.price_max_age_hours`, dated more than an hour ahead of now, not above zero, or with a low above the close gives no stop. The reason is written in plain words and shown in the stop column, because a suggestion built on a wrong or old price would look precise and mislead.
-- The kind of holding (broad fund, sector fund or large stock, speculative) is not stored yet. Until the theme work adds it, every holding uses the sector buffer (7%) unless it is thinly traded (10%), and the analysis notes that the kind is assumed.
+- The kind of holding (broad fund, sector fund or large stock, speculative) comes from its theme tags, described under theme tags below. A holding with no tags uses the sector buffer (7%) unless it is thinly traded (10%), and the analysis notes that the kind is assumed.
 - Whether the owner has set a stop is not stored yet, so an existing stop is never passed in, "Stop set?" reads "Not tracked yet" and the suggestion is never held back by one.
+
+**How theme tags and concentration are built.** A holding can carry theme tags, typed by the owner (for example `semiconductors`, `crypto-linked`, `defence`, `broad index`). `bearproof.db.themes.ThemeStore` keeps them, `bearproof.risk.themes` cleans them and `bearproof.risk.concentration` works with them. Nothing here fetches data or places anything.
+
+- A tag is cleaned to one form (lower case, single spaces), so "Broad Index" and "broad  index" are the same tag. A tag can hold letters, digits, spaces and hyphens, up to 40 characters; anything else is refused with a plain explanation, and one bad tag leaves the holding's earlier tags in place. A holding has at most `themes.max_tags_per_holding` tags (6; 20 is the ceiling). Deleting a holding deletes its tags.
+- Tags come in with the holdings file: an optional `themes` column holds the tags of a row separated by semicolons or commas. A row with a bad tag is skipped and explained by line number like any other bad row, and a row already in the list keeps the tags it has.
+- **Kind of holding.** A speculative tag (`themes.speculative_tags`, default `crypto-linked`) gives the widest limit buffer, a broad tag (`themes.broad_tags`, default `broad index` and `country fund`) the narrow one, and any other tag the middle one. When tags disagree the widest buffer wins. A thinly traded holding still gets the widest buffer whatever its tags.
+- **Concentration.** The share of each tag is the value of the holdings carrying it, as a percent of the value of all holdings that could be valued; a holding with no price or exchange rate is left out of both. A holding with several tags counts in full under each, so the shares of different themes can add up to more than 100% and the panel says so. Holdings without a tag are listed with their share, so a gap in tagging is visible.
+- A theme at or above `themes.concentration_warn_percent` (40, a starting point to adjust, not advice) is pointed out in words in the Details panel "Concentration by theme" and as one line in "What to do today". Broad-fund tags are never pointed out, because a broad index fund is the opposite of a concentration.
+- Not built yet: the risk label (which will use the 15% single-holding rule and the tags), a page to edit tags by hand (tags come from the holdings file for now), and concentration by country.
 
 ## Risk model
 

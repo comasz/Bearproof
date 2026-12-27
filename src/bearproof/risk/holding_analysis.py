@@ -28,7 +28,9 @@ from bearproof.connectors.prices import Quote
 from bearproof.db.bars import BarStore
 from bearproof.db.holdings import Holding
 from bearproof.db.prices import PriceStore
+from bearproof.db.themes import ThemeStore
 from bearproof.risk.beta import BetaResult, compute_beta
+from bearproof.risk.concentration import kind_for_tags
 from bearproof.risk.liquidity import DailyBar, LiquidityCheck, check_liquidity, stop_kind_for
 from bearproof.risk.stops import ExistingStop, StopError, StopKind, StopSuggestion, suggest_stop
 from bearproof.settings import Settings
@@ -40,7 +42,7 @@ BETA_MARKET_SERIES = "SP500"
 # A price stamped a little after "now" is clock skew; further ahead is wrong data.
 _FUTURE_TOLERANCE = timedelta(hours=1)
 
-# Used until holdings have a kind of their own (the theme work): the middle buffer.
+# Used for a holding with no theme tags, whose kind is therefore not known: the middle buffer.
 DEFAULT_KIND = StopKind.SECTOR
 
 
@@ -111,8 +113,8 @@ def analyse_holding(
     notes: list[str] = []
     if kind is None:
         notes.append(
-            "The kind of this holding is not set yet, so the limit uses the buffer for sector "
-            "funds and large single stocks."
+            "This holding has no theme tags, so the limit uses the buffer for sector funds and "
+            "large single stocks. Tag it as a broad index or crypto-linked to change that."
         )
 
     stop: StopSuggestion | None = None
@@ -167,7 +169,12 @@ def build_holding_analysis(
     kind: StopKind | None = None,
     existing: ExistingStop | None = None,
 ) -> HoldingAnalysis:
-    """Read what is stored for ``holding`` and analyse it. Reads only; changes nothing."""
+    """Read what is stored for ``holding`` and analyse it. Reads only; changes nothing.
+
+    Without a ``kind`` the holding's own theme tags decide it (none means it is assumed).
+    """
+    if kind is None and holding.id is not None:
+        kind = kind_for_tags(ThemeStore(conn).tags(holding.id), settings.themes)
     liquidity = settings.liquidity
     bars = BarStore(conn)
     return analyse_holding(
