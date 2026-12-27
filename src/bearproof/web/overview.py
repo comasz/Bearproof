@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from bearproof.risk.bands import BAND_NAMES
+from bearproof.risk.concentration import ThemeConcentration
 from bearproof.web.indicator_table import IndicatorTable
 
 # Limits from the dashboard spec: no list on the main view has more than seven items.
@@ -118,6 +119,8 @@ class OverviewData:
     # ``indicators_problem`` says why (or, for sample data, the panel is a placeholder).
     indicators: IndicatorTable | None = None
     indicators_problem: str = ""
+    # Share of the portfolio by theme tag; None for sample data.
+    concentration: ThemeConcentration | None = None
 
     def __post_init__(self) -> None:
         if self.banner is not None:

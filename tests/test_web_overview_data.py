@@ -19,6 +19,7 @@ from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.db.themes import ThemeStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.catalogue import DEFAULT_INDICATORS
 from bearproof.risk.history import DailyScore, GroupDay
@@ -305,6 +306,62 @@ def test_holdings_are_valued_in_the_base_currency_from_stored_prices(
     assert (abc.risk_label, abc.stop_is_set) == (None, None)
     assert data.rates_as_of == datetime(2026, 12, 19, tzinfo=UTC)
     assert data.unvalued == ()
+
+
+def tag(conn: sqlite3.Connection, ticker: str, exchange: str, *tags: str) -> None:
+    holding = next(
+        h
+        for h in HoldingsRepository(conn).list_all()
+        if (h.ticker, h.exchange) == (ticker, exchange)
+    )
+    assert holding.id is not None
+    ThemeStore(conn).set_tags(holding.id, list(tags), 6)
+
+
+def test_theme_concentration_is_worked_out_from_the_valued_holdings_and_tags(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "10")
+    own(conn, "GHI", "NYSE", "USD", "10")
+    prices = PriceStore(conn)
+    for ticker, price in (("ABC", "60"), ("DEF", "20"), ("GHI", "20")):
+        prices.save_quote(quote(ticker, "NYSE", price), NOW)
+    tag(conn, "ABC", "NYSE", "Semiconductors")
+    tag(conn, "DEF", "NYSE", "broad index")
+    data = build_overview(conn, settings, NOW)
+    assert data.concentration is not None
+    shares = {s.theme: s.share_percent for s in data.concentration.themes}
+    assert shares == {"semiconductors": D("60"), "broad index": D("20")}
+    assert data.concentration.untagged == ("GHI",)
+    # A theme over the warning level is named in what to do today.
+    assert any("Semiconductors makes up 60%" in action for action in data.actions)
+
+
+def test_no_warning_action_without_a_large_theme(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    PriceStore(conn).save_quote(quote("ABC", "NYSE", "50"), NOW)
+    tag(conn, "ABC", "NYSE", "broad index")  # a broad fund is never a concentration
+    data = build_overview(conn, settings, NOW)
+    assert data.actions == ()
+    assert data.concentration is not None and data.concentration.warnings == ()
+
+
+def test_tags_decide_the_stop_buffer_on_the_overview_rows(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    PriceStore(conn).save_quote(quote("ABC", "NYSE", "50"), NOW)
+    plain = build_overview(conn, settings, NOW).holdings[0]
+    tag(conn, "ABC", "NYSE", "crypto-linked")
+    wide = build_overview(conn, settings, NOW).holdings[0]
+    assert plain.stop_limit is not None and wide.stop_limit is not None
+    assert wide.stop_limit < plain.stop_limit  # 10% below the trigger instead of 7%
 
 
 def test_london_pence_are_shown_as_pounds(conn: sqlite3.Connection, settings: Settings) -> None:

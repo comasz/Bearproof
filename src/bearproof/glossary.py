@@ -13,6 +13,10 @@ _TERMS: dict[str, str] = {
         "How much a stock tends to move when the whole market moves. "
         "A beta of 1.5 means it has usually moved about 50% more than the market."
     ),
+    "concentration": (
+        "How much of your money sits in one theme, company or country. The higher it is, "
+        "the more a single bad event can hurt the whole portfolio."
+    ),
     "hedge": (
         "An investment held to cushion losses elsewhere in your portfolio, "
         "for example gold or a fund that rises when the market falls."

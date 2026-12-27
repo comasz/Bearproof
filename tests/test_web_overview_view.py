@@ -7,7 +7,12 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+from bearproof.db import Holding
+from bearproof.risk.concentration import theme_concentration
+from bearproof.settings import load_settings
+from bearproof.valuation import HoldingValue
 from bearproof.web import overview, overview_view, sample
+from bearproof.web.concentration_panel import render_concentration
 from bearproof.web.indicator_table import IndicatorGroup, IndicatorRow, IndicatorTable
 from bearproof.web.overview import BriefingView, Source
 
@@ -198,7 +203,7 @@ def test_congress_is_off_without_a_notice_and_on_with_one() -> None:
 
 def test_details_panels_start_collapsed() -> None:
     html = render()
-    assert html.count("<details") == 4
+    assert html.count("<details") == 5
     assert "<details open" not in html and '<details id="history" open' not in html
 
 
@@ -320,3 +325,48 @@ def test_the_indicators_panel_comes_first_in_details_and_is_collapsed() -> None:
     details = html[html.index('id="h-details"') :]
     assert details.index("All indicators") < details.index("Risk score history")
     assert "<details><summary>All indicators</summary>" in details
+
+
+# --- concentration by theme --------------------------------------------------------------
+
+
+def concentration_html(*pairs: tuple[int, str, str, tuple[str, ...]]) -> str:
+    holdings = [
+        HoldingValue(
+            Holding(ticker, "NYSE", "USD", Decimal(1), id=i), None, value_base=Decimal(value)
+        )
+        for i, ticker, value, _ in pairs
+    ]
+    tags = {i: tags for i, _, _, tags in pairs}
+    result = theme_concentration(holdings, tags, load_settings(None).themes)
+    return render_concentration(result, "PLN")
+
+
+def test_the_panel_has_a_table_and_a_warning_in_words() -> None:
+    html = concentration_html(
+        (1, "ABC", "600", ("semiconductors", "ai")),
+        (2, "DEF", "300", ("broad index",)),
+        (3, "GHI", "100", ()),
+    )
+    text = text_of(html)
+    assert "Semiconductors makes up 60% of your portfolio (ABC)" in text
+    assert "Large share of your portfolio" in text
+    assert "Without a tag: GHI (10.0% of the value)" in text
+    assert "can add up to more than 100%" in text  # ABC carries two tags
+    assert 'scope="row">semiconductors<' in html and "60.0%" in html
+
+
+def test_a_tag_is_escaped_in_the_panel() -> None:
+    html = concentration_html((1, "ABC", "100", ("a<b",)))
+    assert "a&lt;b" in html and "a<b" not in html
+
+
+def test_the_panel_explains_each_empty_case() -> None:
+    assert "Nothing to show yet" in render_concentration(None, "PLN")
+    assert "No holding could be valued" in concentration_html()
+    assert "None of your holdings has a theme tag" in concentration_html((1, "ABC", "100", ()))
+
+
+def test_the_overview_has_a_concentration_panel_that_starts_collapsed() -> None:
+    html = render()
+    assert "<summary>Concentration by theme</summary>" in html
