@@ -57,6 +57,15 @@ def test_liquidity_defaults_follow_the_dashboard_spec(tmp_path: Path) -> None:
     assert stricter.liquidity.thin_volume_shares == 100_000
 
 
+def test_label_defaults_follow_the_dashboard_spec(tmp_path: Path) -> None:
+    lb = load_settings(None).labels
+    assert (lb.high_beta_above, lb.medium_beta_from, lb.high_share_percent) == (1.5, 1.0, 15.0)
+    assert lb.lower_beta_up_to == 1.1
+    assert lb.broad_funds_exempt_from_size is True
+    stricter = load_settings(write(tmp_path, "[labels]\nhigh_share_percent = 10\n"))
+    assert stricter.labels.high_share_percent == 10.0
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -82,6 +91,12 @@ def test_liquidity_defaults_follow_the_dashboard_spec(tmp_path: Path) -> None:
         "[liquidity]\nbeta_min_returns = 9\n",
         "[liquidity]\nbeta_min_returns = 251\n",
         "[liquidity]\nbeta_max_gap_days = 0\n",
+        "[labels]\nmedium_beta_from = 0.0\n",
+        "[labels]\nmedium_beta_from = 1.6\n",
+        "[labels]\nhigh_beta_above = 11.0\n",
+        "[labels]\nlower_beta_up_to = 1.6\n",
+        "[labels]\nhigh_share_percent = 0.0\n",
+        "[labels]\nhigh_share_percent = 101\n",
     ],
 )
 def test_out_of_range_values_rejected(tmp_path: Path, text: str) -> None:
