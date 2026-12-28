@@ -207,6 +207,23 @@ def test_a_high_band_adds_an_action(conn: sqlite3.Connection, settings: Settings
     assert actions == ("Risk band is Elevated: look over your holdings and your stop plans today.",)
 
 
+def test_a_high_risk_holding_is_named_when_the_band_is_elevated(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "100")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "50"), NOW)
+    prices.save_quote(quote("DEF", "NYSE", "50"), NOW)
+    tag(conn, "ABC", "NYSE", "crypto-linked")
+    tag(conn, "DEF", "NYSE", "broad index")
+    RiskHistoryStore(conn).save(day(TODAY, 50, "Elevated", (("credit", 50),)))
+    assert build_overview(conn, settings, NOW).actions == (
+        "Risk band is Elevated: check that ABC (High risk) has a stop in place.",
+    )
+
+
 # --- the signal tiles -------------------------------------------------------------------
 
 
@@ -303,7 +320,9 @@ def test_holdings_are_valued_in_the_base_currency_from_stored_prices(
     assert dee.day_change_percent is None
     assert (abc.price, abc.price_currency, abc.entered_by_hand) == (D("50.00"), "USD", False)
     assert dee.entered_by_hand
-    assert (abc.risk_label, abc.stop_is_set) == (None, None)
+    assert abc.stop_is_set is None
+    assert abc.risk_label == "High"  # 40% of the portfolio, above the 15% size limit
+    assert dee.risk_label == "High"
     assert data.rates_as_of == datetime(2026, 12, 19, tzinfo=UTC)
     assert data.unvalued == ()
 
@@ -349,6 +368,56 @@ def test_no_warning_action_without_a_large_theme(
     data = build_overview(conn, settings, NOW)
     assert data.actions == ()
     assert data.concentration is not None and data.concentration.warnings == ()
+
+
+def test_each_row_gets_a_risk_label_and_reason_from_tags_and_size(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "10")
+    own(conn, "GHI", "NYSE", "USD", "10")
+    own(conn, "JKL", "NYSE", "USD", "1")
+    prices = PriceStore(conn)
+    for ticker in ("ABC", "DEF", "GHI", "JKL"):
+        prices.save_quote(quote(ticker, "NYSE", "50"), NOW)
+    tag(conn, "ABC", "NYSE", "crypto-linked")
+    tag(conn, "DEF", "NYSE", "semiconductors")
+    tag(conn, "GHI", "NYSE", "broad index")
+    rows = {r.ticker: r for r in build_overview(conn, settings, NOW).holdings}
+    assert rows["ABC"].risk_label == "High" and "crypto-linked" in rows["ABC"].risk_reason
+    # Over 15% of the portfolio, so also High; the reason names the size.
+    assert rows["DEF"].risk_label == "High" and "of your portfolio" in rows["DEF"].risk_reason
+    # No history yet, so no beta: a broad fund cannot be confirmed as Lower.
+    assert rows["GHI"].risk_label == "Medium" and "not known yet" in rows["GHI"].risk_reason
+    assert rows["JKL"].risk_label == "Medium" and "no theme tags" in rows["JKL"].risk_reason.lower()
+
+
+def test_a_broad_fund_with_a_beta_near_one_is_lower_risk(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "1")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "50"), NOW)
+    prices.save_quote(quote("DEF", "NYSE", "50"), NOW)
+    tag(conn, "ABC", "NYSE", "broad index")
+    # The fund tracks the market exactly (the same returns), so its beta is 1.
+    start = date(2026, 9, 1)
+    closes = [D(100) + D(i % 7) for i in range(90)]
+    market = {start + timedelta(days=i): c * 40 for i, c in enumerate(closes)}
+    BarStore(conn).save_closes("SP500", market, "Example", NOW)
+    BarStore(conn).save_bars(
+        "ABC",
+        "NYSE",
+        [DailyBar(d, c + 1, c - 1, c, 500_000) for d, c in market.items()],
+        "Example",
+        NOW,
+    )
+    rows = {r.ticker: r for r in build_overview(conn, settings, NOW).holdings}
+    assert rows["ABC"].risk_label == "Lower"
+    assert rows["DEF"].risk_label == "Medium"
 
 
 def test_tags_decide_the_stop_buffer_on_the_overview_rows(
@@ -507,7 +576,8 @@ def test_the_page_built_from_stored_data_is_complete_and_has_no_sample_text(
     text = re.sub(r"<[^>]+>", "", html)
     for expected in ("30", "Watch", "ABC", "2,000", "is 22.", "Exchange rates as of"):
         assert expected in text
-    assert "Not rated yet" in text
+    assert "Not rated yet" not in text
+    assert "High" in text and "of your portfolio" in text
     assert "(sample)" not in html and "Sample data." not in html
 
 
