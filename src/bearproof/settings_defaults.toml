@@ -309,3 +309,18 @@ speculative_tags = ["crypto-linked"]
 concentration_warn_percent = 40.0
 # Most theme tags one holding can carry.
 max_tags_per_holding = 6
+
+[labels]
+# Risk label of a holding (Lower, Medium, High). These are starting points to adjust, not advice.
+# A holding that has moved more than this many times as much as the S&P 500 is High risk.
+high_beta_above = 1.5
+# From this beta up to `high_beta_above` a holding is Medium risk.
+medium_beta_from = 1.0
+# A broad index or country fund is Lower risk when its beta is at most this ("near 1 or below").
+# A broad fund with no beta figure yet is never rated Lower, because that cannot be confirmed.
+lower_beta_up_to = 1.1
+# A single holding worth more than this percent of the portfolio is High risk.
+high_share_percent = 15.0
+# True: a broad index or country fund is not rated High for its size alone, because it is already
+# spread over many companies. False: the size rule applies to every holding.
+broad_funds_exempt_from_size = true

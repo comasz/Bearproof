@@ -141,6 +141,20 @@ class ThemeSettings:
 
 
 @dataclass(frozen=True)
+class LabelSettings:
+    # A holding that has moved more than this many times as much as the market is High risk.
+    high_beta_above: float
+    # From this beta up to ``high_beta_above`` a holding is Medium risk.
+    medium_beta_from: float
+    # A broad fund with a beta of at most this is Lower risk.
+    lower_beta_up_to: float
+    # A holding worth more than this percent of the portfolio is High risk.
+    high_share_percent: float
+    # Whether a broad index or country fund is left out of the size rule.
+    broad_funds_exempt_from_size: bool
+
+
+@dataclass(frozen=True)
 class LiquiditySettings:
     # Average daily volume (shares) below which a holding is tagged as thinly traded.
     thin_volume_shares: int
@@ -187,6 +201,7 @@ class Settings:
     stops: StopSettings
     liquidity: LiquiditySettings
     themes: ThemeSettings
+    labels: LabelSettings
 
 
 @dataclass(frozen=True)
@@ -429,6 +444,7 @@ def _validate(settings: Settings) -> None:
     _validate_stops(settings.stops)
     _validate_liquidity(settings.liquidity)
     _validate_themes(settings.themes)
+    _validate_labels(settings.labels)
 
 
 def _validate_risk(r: RiskSettings) -> None:
@@ -523,6 +539,21 @@ def _validate_themes(th: ThemeSettings) -> None:
         )
 
 
+def _validate_labels(lb: LabelSettings) -> None:
+    if not 0 < lb.medium_beta_from <= lb.high_beta_above <= 10:
+        raise SettingsError(
+            "Settings 'labels.medium_beta_from' and 'labels.high_beta_above' must be above 0, "
+            "no more than 10, and the first must not be above the second."
+        )
+    if not 0 < lb.lower_beta_up_to <= lb.high_beta_above:
+        raise SettingsError(
+            "Setting 'labels.lower_beta_up_to' must be above 0 and not above "
+            "'labels.high_beta_above'."
+        )
+    if not 0 < lb.high_share_percent <= 100:
+        raise SettingsError("Setting 'labels.high_share_percent' must be above 0 and at most 100.")
+
+
 def _validate_web(w: WebSettings) -> None:
     if not w.host.strip():
         raise SettingsError("Setting 'web.host' cannot be empty.")
@@ -588,6 +619,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         stops=_build(StopSettings, data["stops"], "stops"),
         liquidity=_build(LiquiditySettings, data["liquidity"], "liquidity"),
         themes=_build_themes(data["themes"]),
+        labels=_build(LabelSettings, data["labels"], "labels"),
     )
     _validate(settings)
     return settings

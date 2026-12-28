@@ -1,7 +1,7 @@
 """Builds the main view from what is stored: the score history, readings, holdings and prices.
 
 Nothing here fetches anything. Whatever is missing is shown as missing, with a plain reason,
-and never filled in with a guess. Parts that later phases will provide (risk labels, the owner's own
+and never filled in with a guess. Parts that later phases will provide (the owner's own
 stops, key dates, the briefing) are left empty for now.
 """
 
@@ -22,9 +22,10 @@ from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.db.themes import ThemeStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.bands import BAND_NAMES
-from bearproof.risk.concentration import ThemeConcentration, theme_concentration
+from bearproof.risk.concentration import ThemeConcentration, kind_for_tags, theme_concentration
 from bearproof.risk.history import DailyScore
 from bearproof.risk.holding_analysis import build_holding_analysis
+from bearproof.risk.labels import RiskLevel, label_holding
 from bearproof.risk.profile import Profile, ProfileError, apply_profile
 from bearproof.risk.readings import IndicatorReading
 from bearproof.settings import RiskSettings, Settings
@@ -76,6 +77,8 @@ _GROUP_NAMES = {
 # The score is refreshed once a day, so it is allowed a little more than that.
 _SCORE_MAX_AGE = timedelta(hours=26)
 _ELEVATED = BAND_NAMES.index("Elevated")
+# Most tickers named in one line of "What to do today".
+_MAX_NAMED = 5
 
 
 def _group_name(group: str) -> str:
@@ -194,12 +197,17 @@ def _row(
     conn: sqlite3.Connection,
     settings: Settings,
     now: datetime,
+    tags: tuple[str, ...],
 ) -> HoldingRow | None:
     holding = item.holding
     if quote is None or item.value_base is None or item.share_pct is None:
         return None
-    analysis = build_holding_analysis(conn, settings, holding, now)
+    kind = kind_for_tags(tags, settings.themes)
+    analysis = build_holding_analysis(conn, settings, holding, now, kind=kind)
     stop = analysis.stop
+    label = label_holding(
+        kind, tags, analysis.beta.beta, item.share_pct, settings.themes, settings.labels
+    )
     return HoldingRow(
         ticker=holding.ticker,
         name="",
@@ -207,8 +215,8 @@ def _row(
         value=item.value_base,
         share_percent=item.share_pct,
         day_change_percent=_change_percent(quote.price, quote.previous_close),
-        risk_label=None,
-        risk_reason="Risk labels are not worked out yet.",
+        risk_label=label.level.value,
+        risk_reason=label.reason,
         price=price_in_major_units(quote.price, holding.exchange),
         price_currency=holding.currency,
         price_as_of=quote.as_of,
@@ -232,9 +240,19 @@ def _actions(
 ) -> tuple[str, ...]:
     actions: list[str] = []
     if banner is not None and BAND_NAMES.index(banner.band) >= _ELEVATED:
-        actions.append(
-            f"Risk band is {banner.band}: look over your holdings and your stop plans today."
-        )
+        high = sorted(r.ticker for r in rows if r.risk_label == RiskLevel.HIGH)
+        if high:
+            named = ", ".join(high[:_MAX_NAMED])
+            more = f" and {len(high) - _MAX_NAMED} more" if len(high) > _MAX_NAMED else ""
+            verb = "has" if len(high) == 1 else "have"
+            actions.append(
+                f"Risk band is {banner.band}: check that {named}{more} (High risk) "
+                f"{verb} a stop in place."
+            )
+        else:
+            actions.append(
+                f"Risk band is {banner.band}: look over your holdings and your stop plans today."
+            )
     if unvalued:
         count = len(unvalued)
         actions.append(
@@ -286,6 +304,7 @@ def build_overview(
         held, {key: q.price for key, q in quotes.items() if q is not None}, rates
     )
 
+    tags_by_holding = ThemeStore(conn).all_tags()
     rows: list[HoldingRow] = []
     unvalued: list[str] = []
     for item in portfolio.holdings:
@@ -296,15 +315,14 @@ def build_overview(
             conn,
             settings,
             now,
+            tags_by_holding.get(item.holding.id or 0, ()),
         )
         if row is not None:
             rows.append(row)
         elif item.problem:
             unvalued.append(item.problem)
     shown = tuple(rows)
-    concentration = theme_concentration(
-        portfolio.holdings, ThemeStore(conn).all_tags(), settings.themes
-    )
+    concentration = theme_concentration(portfolio.holdings, tags_by_holding, settings.themes)
     readings = ReadingStore(conn).latest_all()
     table, table_problem = _indicators(readings, settings, now, load_profile)
     return OverviewData(
