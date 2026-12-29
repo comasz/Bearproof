@@ -198,6 +198,16 @@ CREATE TABLE holding_themes (
 );
 """
 
+_HOLDING_STOPS = """
+CREATE TABLE holding_stops (
+    holding_id  INTEGER PRIMARY KEY REFERENCES holdings (id) ON DELETE CASCADE,
+    trigger     TEXT NOT NULL,
+    limit_price TEXT,
+    set_on      TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _HOLDINGS),
     (2, _PRICES),
@@ -209,6 +219,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (8, _DAY_LOW),
     (9, _DAILY_BARS),
     (10, _HOLDING_THEMES),
+    (11, _HOLDING_STOPS),
 )
 
 
