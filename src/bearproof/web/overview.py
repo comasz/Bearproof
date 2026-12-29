@@ -57,7 +57,13 @@ class HoldingRow:
     stop_limit: Decimal | None = None  # None with a trigger means a stop market order
     stop_decimals: int = 2  # decimals the stop prices are written with
     stop_note: str = ""  # why there is no suggested stop, when there is none
-    stop_is_set: bool | None = False  # None when stops are not tracked yet
+    stop_is_set: bool | None = False  # the owner's tick; None only when it cannot be known
+    # The stop the owner recorded as set at the broker, in the same unit as the price shown.
+    set_trigger: Decimal | None = None
+    set_limit: Decimal | None = None
+    set_on: date | None = None
+    # True when the suggestion is the owner's own, higher stop, kept because stops never move down.
+    stop_kept: bool = False
     thin_trading: bool = False
     entered_by_hand: bool = False
 

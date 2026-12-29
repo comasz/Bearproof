@@ -121,7 +121,45 @@ def _stop(row: HoldingRow) -> str:
     places = row.stop_decimals
     trigger = f"Trigger {row.stop_trigger:,.{places}f}"
     limit = f"Limit {row.stop_limit:,.{places}f}" if row.stop_limit is not None else "no limit"
-    return f"{trigger}, {limit}"
+    kept = (
+        ' <span class="muted">Your stop is higher than the new suggestion, so keep it.</span>'
+        if row.stop_kept
+        else ""
+    )
+    return f"{trigger}, {limit}{kept}"
+
+
+def _places(*values: Decimal | None) -> int:
+    """Decimals to write a recorded stop with: as many as were typed, but at least two."""
+    typed = [2]
+    for value in values:
+        exponent = None if value is None else value.as_tuple().exponent
+        if isinstance(exponent, int):
+            typed.append(-exponent)
+    return min(6, max(typed))
+
+
+def _stop_set(row: HoldingRow) -> str:
+    if row.stop_is_set is None:
+        return "Not tracked yet"
+    if not row.stop_is_set:
+        return "No"
+    if row.set_trigger is None:
+        return "Yes"
+    places = _places(row.set_trigger, row.set_limit)
+    text = f"Yes: trigger {row.set_trigger:,.{places}f}"
+    if row.set_limit is not None:
+        text += f", limit {row.set_limit:,.{places}f}"
+    else:
+        text += ", no limit"
+    if row.set_on is not None:
+        text += f' <span class="muted">(set {row.set_on:%d %b %Y})</span>'
+    if row.price <= row.set_trigger:
+        text += (
+            ' <span class="muted">The price is at or below this trigger. '
+            "Check the order in your broker.</span>"
+        )
+    return text
 
 
 def _distance(row: HoldingRow) -> str:
@@ -140,7 +178,6 @@ def _holding(row: HoldingRow, now: datetime, timezone: str) -> str:
     if row.entered_by_hand:
         tags += '<span class="tag">Price entered by hand</span>'
     change = "&ndash;" if row.day_change_percent is None else _signed(row.day_change_percent, "%")
-    stop_set = {True: "Yes", False: "No", None: "Not tracked yet"}[row.stop_is_set]
     if row.risk_label is None:
         risk = f'<span class="badge risk-none">Not rated yet</span> {escape(row.risk_reason)}'
     else:
@@ -160,7 +197,7 @@ def _holding(row: HoldingRow, now: datetime, timezone: str) -> str:
         f"<td>{risk}</td>"
         f"<td>{_stop(row)}</td>"
         f'<td class="num">{_distance(row)}</td>'
-        f"<td>{stop_set}</td>"
+        f"<td>{_stop_set(row)}</td>"
         "</tr>"
     )
 

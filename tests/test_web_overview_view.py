@@ -370,3 +370,43 @@ def test_the_panel_explains_each_empty_case() -> None:
 def test_the_overview_has_a_concentration_panel_that_starts_collapsed() -> None:
     html = render()
     assert "<summary>Concentration by theme</summary>" in html
+
+
+def test_a_recorded_stop_is_written_with_its_prices_and_date() -> None:
+    data = sample.sample_overview(NOW)
+    row = replace(
+        data.holdings[0],
+        price=Decimal("40.55"),
+        stop_is_set=True,
+        set_trigger=Decimal("39.3"),
+        set_limit=Decimal("37.34"),
+        set_on=date(2026, 12, 20),
+    )
+    text = text_of(render(replace(data, holdings=(row,))))
+    assert "Yes: trigger 39.30, limit 37.34 (set 20 Dec 2026)" in text
+    assert "at or below this trigger" not in text
+
+
+def test_a_stop_market_order_and_a_price_below_the_trigger_are_written_plainly() -> None:
+    data = sample.sample_overview(NOW)
+    row = replace(
+        data.holdings[0],
+        price=Decimal("38"),
+        stop_is_set=True,
+        set_trigger=Decimal("39.30"),
+        set_limit=None,
+        set_on=None,
+    )
+    text = text_of(render(replace(data, holdings=(row,))))
+    assert "Yes: trigger 39.30, no limit" in text
+    assert "The price is at or below this trigger. Check the order in your broker." in text
+
+
+def test_a_kept_stop_says_so_and_no_stop_reads_no() -> None:
+    data = sample.sample_overview(NOW)
+    kept = replace(data.holdings[0], stop_kept=True)
+    assert "Your stop is higher than the new suggestion, so keep it." in text_of(
+        render(replace(data, holdings=(kept,)))
+    )
+    none = replace(data.holdings[0], stop_is_set=False)
+    assert "Not tracked yet" not in text_of(render(replace(data, holdings=(none,))))
