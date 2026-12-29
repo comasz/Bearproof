@@ -19,6 +19,7 @@ from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.db.stops import StopStore
 from bearproof.db.themes import ThemeStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.catalogue import DEFAULT_INDICATORS
@@ -224,6 +225,77 @@ def test_a_high_risk_holding_is_named_when_the_band_is_elevated(
     )
 
 
+def record_stop(
+    conn: sqlite3.Connection, ticker: str, exchange: str, trigger: str, limit: str | None = None
+) -> None:
+    held = next(
+        h
+        for h in HoldingsRepository(conn).list_all()
+        if (h.ticker, h.exchange) == (ticker, exchange)
+    )
+    assert held.id is not None
+    StopStore(conn).record(held.id, D(trigger), None if limit is None else D(limit), TODAY, NOW)
+
+
+def test_a_recorded_stop_shows_as_set_with_its_prices(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "10")
+    prices = PriceStore(conn)
+    prices.save_quote(quote("ABC", "NYSE", "40.55"), NOW)
+    prices.save_quote(quote("DEF", "NYSE", "40.55"), NOW)
+    record_stop(conn, "ABC", "NYSE", "38.10", "36.00")
+    abc, dee = sorted(build_overview(conn, settings, NOW).holdings, key=lambda r: r.ticker)
+    assert (abc.stop_is_set, abc.set_trigger, abc.set_limit, abc.set_on) == (
+        True,
+        D("38.10"),
+        D("36.00"),
+        TODAY,
+    )
+    assert (dee.stop_is_set, dee.set_trigger) == (False, None)
+
+
+def test_a_higher_stop_of_the_owner_is_kept_not_lowered(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    PriceStore(conn).save_quote(quote("ABC", "NYSE", "40.55"), NOW)
+    record_stop(conn, "ABC", "NYSE", "39.90", "38.00")
+    row = build_overview(conn, settings, NOW).holdings[0]
+    # The new suggestion would be 39.74 (2% below 40.55); the owner's 39.90 is higher.
+    assert (row.stop_trigger, row.stop_limit, row.stop_kept) == (D("39.90"), D("38.00"), True)
+    # A lower recorded stop is not kept: the higher suggestion is shown as a raise.
+    record_stop(conn, "ABC", "NYSE", "30.00")
+    row = build_overview(conn, settings, NOW).holdings[0]
+    assert (row.stop_trigger, row.stop_kept) == (D("39.74"), False)
+
+
+def test_a_stop_in_place_is_not_asked_for_again_when_the_band_is_elevated(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    rates(conn, USD="4.00")
+    own(conn, "ABC", "NYSE", "USD", "10")
+    own(conn, "DEF", "NYSE", "USD", "10")
+    own(conn, "GHI", "NYSE", "USD", "1000")
+    prices = PriceStore(conn)
+    for ticker in ("ABC", "DEF", "GHI"):
+        prices.save_quote(quote(ticker, "NYSE", "50"), NOW)
+    tag(conn, "ABC", "NYSE", "crypto-linked")
+    tag(conn, "DEF", "NYSE", "crypto-linked")
+    tag(conn, "GHI", "NYSE", "broad index")
+    RiskHistoryStore(conn).save(day(TODAY, 50, "Elevated", (("credit", 50),)))
+    record_stop(conn, "ABC", "NYSE", "48")
+    assert build_overview(conn, settings, NOW).actions == (
+        "Risk band is Elevated: check that DEF (High risk) has a stop in place.",
+    )
+    record_stop(conn, "DEF", "NYSE", "47")
+    (action,) = build_overview(conn, settings, NOW).actions
+    assert "every High-risk holding has a stop recorded" in action
+
+
 # --- the signal tiles -------------------------------------------------------------------
 
 
@@ -320,7 +392,7 @@ def test_holdings_are_valued_in_the_base_currency_from_stored_prices(
     assert dee.day_change_percent is None
     assert (abc.price, abc.price_currency, abc.entered_by_hand) == (D("50.00"), "USD", False)
     assert dee.entered_by_hand
-    assert abc.stop_is_set is None
+    assert abc.stop_is_set is False
     assert abc.risk_label == "High"  # 40% of the portfolio, above the 15% size limit
     assert dee.risk_label == "High"
     assert data.rates_as_of == datetime(2026, 12, 19, tzinfo=UTC)
@@ -451,7 +523,7 @@ def test_a_suggested_stop_is_worked_out_from_the_stored_price_and_low(
     # No kind is stored for the holding yet, so the 7% buffer applies: 39.30 less 7%.
     assert (row.stop_trigger, row.stop_limit, row.stop_note) == (D("39.30"), D("36.55"), "")
     assert round(row.stop_distance_percent or 0, 1) == D("3.1")
-    assert row.stop_is_set is None  # whether a stop is set is not tracked yet
+    assert row.stop_is_set is False  # the owner has not recorded one
 
 
 def test_a_price_that_is_out_of_date_gets_no_stop_and_the_reason(

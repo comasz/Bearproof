@@ -19,6 +19,7 @@ from bearproof.db.holdings import HoldingsRepository
 from bearproof.db.prices import PriceStore
 from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.db.stops import SetStop, StopStore
 from bearproof.db.themes import ThemeStore
 from bearproof.manual_prices import MANUAL_SOURCE
 from bearproof.risk.bands import BAND_NAMES
@@ -198,12 +199,20 @@ def _row(
     settings: Settings,
     now: datetime,
     tags: tuple[str, ...],
+    set_stop: SetStop | None,
 ) -> HoldingRow | None:
     holding = item.holding
     if quote is None or item.value_base is None or item.share_pct is None:
         return None
     kind = kind_for_tags(tags, settings.themes)
-    analysis = build_holding_analysis(conn, settings, holding, now, kind=kind)
+    analysis = build_holding_analysis(
+        conn,
+        settings,
+        holding,
+        now,
+        kind=kind,
+        existing=None if set_stop is None else set_stop.as_existing(),
+    )
     stop = analysis.stop
     label = label_holding(
         kind, tags, analysis.beta.beta, item.share_pct, settings.themes, settings.labels
@@ -225,7 +234,11 @@ def _row(
         stop_limit=None if stop is None else stop.limit,
         stop_decimals=2 if stop is None else stop.decimals,
         stop_note=analysis.stop_problem,
-        stop_is_set=None,
+        stop_is_set=set_stop is not None,
+        set_trigger=None if set_stop is None else set_stop.trigger,
+        set_limit=None if set_stop is None else set_stop.limit,
+        set_on=None if set_stop is None else set_stop.set_on,
+        stop_kept=stop is not None and stop.kept_existing,
         thin_trading=analysis.liquidity.thin is True,
         entered_by_hand=quote.source == MANUAL_SOURCE,
     )
@@ -240,7 +253,8 @@ def _actions(
 ) -> tuple[str, ...]:
     actions: list[str] = []
     if banner is not None and BAND_NAMES.index(banner.band) >= _ELEVATED:
-        high = sorted(r.ticker for r in rows if r.risk_label == RiskLevel.HIGH)
+        high_rows = [r for r in rows if r.risk_label == RiskLevel.HIGH]
+        high = sorted(r.ticker for r in high_rows if not r.stop_is_set)
         if high:
             named = ", ".join(high[:_MAX_NAMED])
             more = f" and {len(high) - _MAX_NAMED} more" if len(high) > _MAX_NAMED else ""
@@ -248,6 +262,11 @@ def _actions(
             actions.append(
                 f"Risk band is {banner.band}: check that {named}{more} (High risk) "
                 f"{verb} a stop in place."
+            )
+        elif high_rows:
+            actions.append(
+                f"Risk band is {banner.band}: every High-risk holding has a stop recorded. "
+                "Check that each one still sits where you want it."
             )
         else:
             actions.append(
@@ -305,6 +324,7 @@ def build_overview(
     )
 
     tags_by_holding = ThemeStore(conn).all_tags()
+    stops_by_holding = StopStore(conn).all_stops()
     rows: list[HoldingRow] = []
     unvalued: list[str] = []
     for item in portfolio.holdings:
@@ -316,6 +336,7 @@ def build_overview(
             settings,
             now,
             tags_by_holding.get(item.holding.id or 0, ()),
+            stops_by_holding.get(item.holding.id or 0),
         )
         if row is not None:
             rows.append(row)
