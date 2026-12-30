@@ -67,6 +67,21 @@ tasks:
     cmds:
       - "{{.PY}} -m bearproof.score_now {{.CLI_ARGS}}"
 
+  import-holdings:
+    desc: Read a CSV of holdings (add -- FILE.csv; shows what would happen, add --save to keep it)
+    cmds:
+      - "{{.PY}} -m bearproof.import_data holdings {{.CLI_ARGS}}"
+
+  import-prices:
+    desc: Read a CSV of typed-in end-of-day prices (add -- FILE.csv; add --save to keep it)
+    cmds:
+      - "{{.PY}} -m bearproof.import_data prices {{.CLI_ARGS}}"
+
+  import-stops:
+    desc: Record the stops you set at your broker from a CSV (add -- FILE.csv; add --save to keep it)
+    cmds:
+      - "{{.PY}} -m bearproof.import_data stops {{.CLI_ARGS}}"
+
   create-login:
     desc: Create the dashboard login (password and authenticator app); add --replace to reset it
     interactive: true
