@@ -69,7 +69,7 @@ class ImportReport:
                 where = f"Line {problem.line}: " if problem.line else ""
                 lines.append(f"  - {where}{problem.message}")
         lines.append("")
-        if self.saved:
+        if self.saved and self.fine:
             lines.append("Done.")
         elif self.fine:
             lines.append("Nothing was saved. Run the same command with --save to keep these rows.")

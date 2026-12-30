@@ -74,6 +74,7 @@ def test_a_holding_already_listed_is_skipped_in_the_preview_just_as_when_saving(
     assert preview.skipped == saved.skipped
     assert "already in your list" in preview.text()
     assert preview.fine == saved.fine == ()
+    assert "Nothing was saved" in saved.text() and "Done." not in saved.text()
     assert "Fix the file" in preview.text()
 
 
