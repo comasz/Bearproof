@@ -22,6 +22,9 @@ Use [Task](https://taskfile.dev) (go-task) with a single `Taskfile.yml` at the r
 | `fetch-data` | Run every collector once, writing to the local database | Respects rate limits |
 | `fetch-due` | Run only the collectors whose scheduled time has passed | Safe to start every few minutes; does nothing when nothing is due |
 | `score-now` | Recalculate the risk score from stored data and print a plain summary | Never fetches or trades. Keeps the day in the local score history; add `--dry-run` to only print |
+| `import-holdings` | Read a CSV of holdings (with optional theme tags) | `task import-holdings -- FILE.csv`. Shows what it would do; add `--save` to keep it |
+| `import-prices` | Read a CSV of end-of-day prices typed in by hand | Same use. A price never replaces a newer one |
+| `import-stops` | Record the stops you have set at your broker from a CSV | Same use. Records only what you tell it; never places or changes an order |
 | `create-login` | Create the dashboard login: a password and an authenticator app | Run on the host machine only. Add `--replace` to reset it |
 | `unlock-login` | End a sign-in pause caused by repeated wrong passwords | |
 | `dashboard` | Start the web dashboard | Listens on this machine only; put an HTTPS proxy in front |
@@ -51,6 +54,14 @@ Example cron line, running from the project folder:
 ```
 
 **What `score-now` does:** it takes the readings already stored by the collectors, applies your indicator profile, works out today's risk score, keeps the day in the score history (the day is the date in your time zone) and prints a summary in plain words: the score and band, the change since the last day that had a score, how many indicators were available, the points of each group, what was left out and why, and which indicators have no watch and danger levels yet. Run `task score-now -- --dry-run` to look without keeping anything. It makes no network calls. Run `task fetch-data` first if the readings are old.
+
+**Importing from a CSV file:** `task import-holdings`, `task import-prices` and `task import-stops` read a spreadsheet you saved as CSV (UTF-8) and put it after `--`, with the path counted from the project folder, for example `task import-holdings -- my-holdings.csv`. The first row names the columns, in any order:
+
+- Holdings: `ticker`, `exchange`, `quantity`, `avg_cost`, `purchase_date`, `notes`, `themes`. A blank quantity means watch only; tags in `themes` are separated by semicolons.
+- Prices: `ticker`, `exchange`, `price`, `date`, `previous_close`. London prices are in pence, as on the exchange. A blank date means today; a date in the future is refused.
+- Stops: `ticker`, `exchange`, `trigger`, `limit`, `date`, `set`. London stops are in pounds, as on the overview. A blank limit means a stop market order; `set` is `no` to remove a recorded stop.
+
+The exchange can be left out when the ticker has a suffix such as `ABC.TO`. Without `--save`, a command only prints what it would do: the rows that are fine and, by line number, each row that would be skipped and why. The preview runs the same code on a temporary copy of the database, so a row it accepts is a row `--save` keeps, and it changes nothing. With `--save`, the good rows are kept and the rest are listed. A holding already in your list is skipped, not overwritten. A file that cannot be read, is not text, is larger than 2 MB or lacks a needed column stops the command with an explanation. The date is checked against today in your time zone (`general.timezone`). These commands never fetch anything and never place or change an order at your broker. CSV files are ignored by git (`*.csv`), but they hold your own figures, so keep them outside any shared folder.
 
 **Signing in:** the dashboard has one owner and no sign-up page. On the machine that runs it, run `task create-login`. You type a password (at least 12 characters, not echoed), and the task shows an authenticator setup key and eight recovery codes once, on the terminal. Add the key to an authenticator app, and keep the recovery codes away from the server. Then `task dashboard` starts the app on `127.0.0.1:8000`.
 

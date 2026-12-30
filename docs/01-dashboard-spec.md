@@ -61,7 +61,7 @@ The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a
 
 - A search box that finds tickers by symbol or company name across exchanges (US, TSX, Warsaw GPW, XETRA, London and others). The result shows the exchange and currency so the owner picks the right listing (for example TSLA in New York versus the TSLA CDR in Toronto).
 - Fields: ticker, exchange, quantity (blank means watch only), average cost per share, purchase date, notes, theme tags (optional).
-- Bulk import from a CSV file with the same columns. A read-only broker sync can be added later through the bot's broker layer.
+- Bulk import from a CSV file with the same columns, with `task import-holdings -- FILE.csv` (see the dev tooling guide: it shows what it would do and keeps nothing until you add `--save`). A read-only broker sync can be added later through the bot's broker layer.
 - Edit and delete from the same row. Every change is kept in a history log.
 
 **Calculated for every holding:**
@@ -118,7 +118,7 @@ The owner adds any stock or ETF by ticker or name. Each one gets a risk label, a
 
 **How set stops are tracked.** The owner tells the dashboard which stops are set at the broker; it never reads them from a broker and never places, changes or cancels an order. `bearproof.db.stops.StopStore` keeps at most one stop per holding: the trigger, the limit (empty for a stop market order) and the day it was set. Having a recorded stop is the owner's tick for "Stop set?"; clearing it removes the tick. Deleting a holding deletes its stop.
 
-- Entry is by a CSV file read by `bearproof.stops_import` with the columns `ticker`, `exchange`, `trigger`, `limit`, `date` and `set` (the exchange may come from a ticker suffix; a blank date means today; `set` is `yes` by default and `no` clears the stop). A bad row is skipped and explained by line number, a holding that is not in the list is skipped and named, and a ticker repeated in one file is reported. Parsing never touches the database. There is no page or task for it yet.
+- Entry is by a CSV file read by `bearproof.stops_import` with the columns `ticker`, `exchange`, `trigger`, `limit`, `date` and `set` (the exchange may come from a ticker suffix; a blank date means today; `set` is `yes` by default and `no` clears the stop). A bad row is skipped and explained by line number, a holding that is not in the list is skipped and named, and a ticker repeated in one file is reported. Parsing never touches the database. Run it with `task import-stops -- FILE.csv`; it shows the result first and keeps nothing until you add `--save`. There is no page for it yet.
 - A stop is refused when the trigger or limit is not a number above zero, when the limit is above the trigger, or when its date is in the future. Prices are written in the unit the overview shows, so London stops are in pounds; a London trigger more than five times the latest stored price is refused with a reminder, because it is almost always pence.
 - The overview shows "Yes" with the recorded trigger, limit and date, or "No". It says so when the price is at or below the trigger, so the owner checks the order at the broker. When the recorded stop is higher than the new suggestion, the suggestion column shows the recorded stop and says to keep it; a lower recorded stop is shown as a raise to enter by hand.
 
