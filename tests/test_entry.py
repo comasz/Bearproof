@@ -170,6 +170,46 @@ class TestEdit:
         assert "no longer in your list" in result.message
 
 
+class TestDelete:
+    def test_removes_the_holding_with_its_tags_and_stop_and_logs_it(
+        self, conn: sqlite3.Connection, entry: HoldingEntry
+    ) -> None:
+        keep = add_holding(conn, "DEF")
+        gone = add_holding(conn)
+        ThemeStore(conn).set_tags(gone, ("defence",), 6)
+        assert entry.record_stop(gone, {"trigger": "9", "limit": "8", "date": "2026-12-30"}).ok
+        result = entry.delete(gone)
+        assert result.ok
+        assert "ABC on NYSE was deleted" in result.message
+        assert "Nothing was changed at your broker" in result.message
+        assert [h.id for h in HoldingsRepository(conn).list_all()] == [keep]
+        assert ThemeStore(conn).tags(gone) == ()
+        assert StopStore(conn).get(gone) is None
+        actions = [e.action for e in HoldingsRepository(conn).history(gone)]
+        assert actions[-1] == "delete"
+
+    def test_a_holding_that_is_gone_is_explained(self, entry: HoldingEntry) -> None:
+        for bad in (404, 0, -1, 2**70):
+            result = entry.delete(bad)
+            assert not result.ok
+            assert "no longer in your list" in result.message
+
+    def test_deleting_twice_is_refused_the_second_time(
+        self, conn: sqlite3.Connection, entry: HoldingEntry
+    ) -> None:
+        hid = add_holding(conn)
+        assert entry.delete(hid).ok
+        assert not entry.delete(hid).ok
+
+    def test_other_listings_of_the_same_ticker_stay(
+        self, conn: sqlite3.Connection, entry: HoldingEntry
+    ) -> None:
+        a = add_holding(conn, "ABC", "NYSE", "USD")
+        b = add_holding(conn, "ABC", "TSX", "CAD")
+        assert entry.delete(a).ok
+        assert [h.id for h in HoldingsRepository(conn).list_all()] == [b]
+
+
 class TestTags:
     def test_replaces_the_tags(self, conn: sqlite3.Connection, entry: HoldingEntry) -> None:
         holding_id = add_holding(conn)
