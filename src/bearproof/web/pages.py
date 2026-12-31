@@ -123,6 +123,12 @@ def holdings_page(
     return _signed_in_page("Holdings", csrf_token, "/holdings", main)
 
 
+def import_page(csrf_token: str, result_html: str) -> str:
+    """A CSV preview or the result of saving one."""
+    main = f'<main class="wide">\n<h1>Holdings</h1>\n{result_html}\n</main>'
+    return _signed_in_page("Bring in a CSV", csrf_token, "/holdings", main)
+
+
 def delete_confirm_page(csrf_token: str, row: HoldingEntryRow) -> str:
     main = (
         f'<main class="wide">\n<h1>Holdings</h1>\n{render_delete_confirm(row, csrf_token)}\n</main>'

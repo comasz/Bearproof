@@ -20,6 +20,7 @@ from bearproof.db.prices import PriceStore
 from bearproof.db.stops import StopStore
 from bearproof.db.themes import ThemeStore
 from bearproof.tickers import EXCHANGES, get_exchange
+from bearproof.web.import_panel import render_import_form
 
 
 @dataclass(frozen=True)
@@ -314,7 +315,7 @@ def _forms_for(row: HoldingEntryRow, csrf: str) -> str:
 
 
 def render_holdings(rows: list[HoldingEntryRow], csrf: str) -> str:
-    parts = [_add_form(csrf)]
+    parts = [_add_form(csrf), render_import_form(csrf)]
     if not rows:
         parts.append(
             '<p class="muted">No holdings yet. Add one above, or use '

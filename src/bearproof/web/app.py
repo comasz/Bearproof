@@ -31,12 +31,14 @@ from bearproof.db.migrations import migrate
 from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.entry import GONE as GONE_HOLDING
 from bearproof.entry import EntryResult, HoldingEntry
+from bearproof.import_data import MAX_FILE_BYTES, ImportReport, clean_pasted, run_import
 from bearproof.messages import Message
 from bearproof.risk.profile import load_profile
 from bearproof.settings import Settings
 from bearproof.web import pages
 from bearproof.web.history_chart import RANGES, HistoryChart, build_history, range_key
 from bearproof.web.holdings_page import HoldingEntryRow, build_holding_rows
+from bearproof.web.import_panel import render_import_result
 from bearproof.web.overview import OverviewData
 from bearproof.web.overview_data import build_overview
 
@@ -44,6 +46,8 @@ Clock = Callable[[], datetime]
 T = TypeVar("T")
 
 MAX_FORM_BYTES = 8192
+# A pasted CSV of up to MAX_FILE_BYTES; form encoding can make each byte three characters long.
+MAX_IMPORT_FORM_BYTES = 3 * MAX_FILE_BYTES + MAX_FORM_BYTES
 SESSION_COOKIE = "bp_session"
 PENDING_COOKIE = "bp_pending"
 HOST_PREFIX = "__Host-"
@@ -159,17 +163,17 @@ class WebApp:
         return site is None or site in ("same-origin", "none")
 
     @staticmethod
-    async def _form(request: Request) -> dict[str, str]:
+    async def _form(request: Request, limit: int = MAX_FORM_BYTES) -> dict[str, str]:
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if content_type != "application/x-www-form-urlencoded":
             raise FormError("unsupported content type")
         declared = request.headers.get("content-length")
-        if declared is not None and (not declared.isdigit() or int(declared) > MAX_FORM_BYTES):
+        if declared is not None and (not declared.isdigit() or int(declared) > limit):
             raise FormError("form too large")
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > MAX_FORM_BYTES:
+            if len(body) > limit:
                 raise FormError("form too large")
         try:
             parsed = parse_qs(
@@ -407,6 +411,51 @@ class WebApp:
         hid = int(request.path_params["holding_id"])
         return await self._entry(request, lambda entry, form: entry.clear_stop(hid))
 
+    async def import_preview(self, request: Request) -> Response:
+        return await self._import(request, save=False)
+
+    async def import_save(self, request: Request) -> Response:
+        return await self._import(request, save=True)
+
+    async def _import(self, request: Request, save: bool) -> Response:
+        """Show what pasted CSV rows would do, or save them after the owner has seen that.
+
+        The body can be large, so it is read only after the visitor is known to be signed in.
+        """
+        if not self._same_origin(request):
+            return self._bad_form()
+        signed_in = await self._signed_in(request)
+        if signed_in is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            form = await self._form(request, MAX_IMPORT_FORM_BYTES)
+        except FormError:
+            return self._bad_form()
+        if not csrf_matches(signed_in[1], form.get("csrf", "")):
+            return self._bad_form()
+        url = self.database_url
+        settings = self.settings
+        now = self.clock()
+        kind = form.get("kind", "")
+
+        def job() -> tuple[ImportReport | str, str]:
+            conn = connect(url)
+            try:
+                text = clean_pasted(form.get("text", ""))
+                return run_import(kind, text, conn, settings, now, save=save), text
+            except ValueError as exc:
+                return Message(f"The CSV could not be used. {exc}").text(), ""
+            finally:
+                conn.close()
+
+        outcome, text = await run_in_threadpool(job)
+        if isinstance(outcome, str):
+            rows = await self._holding_rows()
+            html = pages.holdings_page(signed_in[1], rows, outcome, failed=True)
+            return self._page(html, 422)
+        html = pages.import_page(signed_in[1], render_import_result(outcome, text, signed_in[1]))
+        return self._page(html)
+
     async def holding_delete_ask(self, request: Request) -> Response:
         """Show the "are you sure" page. Reading only: nothing is deleted by this request."""
         signed_in = await self._signed_in(request)
@@ -472,6 +521,8 @@ def create_app(settings: Settings, database_url: str, clock: Clock | None = None
         Route("/", web.overview, methods=["GET"]),
         Route("/holdings", web.holdings, methods=["GET"]),
         Route("/holdings/add", web.holding_add, methods=["POST"]),
+        Route("/holdings/import/preview", web.import_preview, methods=["POST"]),
+        Route("/holdings/import/save", web.import_save, methods=["POST"]),
         Route("/holdings/{holding_id:int}/edit", web.holding_edit, methods=["POST"]),
         Route("/holdings/{holding_id:int}/tags", web.holding_tags, methods=["POST"]),
         Route("/holdings/{holding_id:int}/stop", web.holding_stop, methods=["POST"]),
