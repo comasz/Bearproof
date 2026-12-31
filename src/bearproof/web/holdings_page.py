@@ -20,6 +20,7 @@ from bearproof.db.prices import PriceStore
 from bearproof.db.stops import StopStore
 from bearproof.db.themes import ThemeStore
 from bearproof.tickers import EXCHANGES, get_exchange
+from bearproof.web.import_panel import render_import_form
 
 
 @dataclass(frozen=True)
@@ -306,12 +307,15 @@ def _forms_for(row: HoldingEntryRow, csrf: str) -> str:
         '<p class="muted">This only notes the stop you have set at your broker. '
         "Bearproof never places or changes an order.</p>\n"
         f"{stop}\n{clear}\n"
-        f"<h3>Price</h3>\n{price}\n</details>"
+        f"<h3>Price</h3>\n{price}\n"
+        "<h3>Delete</h3>\n"
+        f'<p><a href="{base}/delete">Delete this holding</a> (you are asked to confirm first)</p>\n'
+        "</details>"
     )
 
 
 def render_holdings(rows: list[HoldingEntryRow], csrf: str) -> str:
-    parts = [_add_form(csrf)]
+    parts = [_add_form(csrf), render_import_form(csrf)]
     if not rows:
         parts.append(
             '<p class="muted">No holdings yet. Add one above, or use '
@@ -323,3 +327,19 @@ def render_holdings(rows: list[HoldingEntryRow], csrf: str) -> str:
             f"{_summary(row)}\n{_forms_for(row, csrf)}\n</section>"
         )
     return "\n".join(parts)
+
+
+def render_delete_confirm(row: HoldingEntryRow, csrf: str) -> str:
+    """The "are you sure" step before a holding is deleted. Nothing is deleted by seeing it."""
+    fields = '<input type="hidden" name="confirm" value="yes">'
+    form = _form(f"/holdings/{row.id}/delete", csrf, fields, "Yes, delete it", "danger")
+    return (
+        '<section class="card">\n'
+        f"<h2>Delete {escape(row.ticker)} on {escape(row.exchange)}?</h2>\n"
+        "<p>This removes the holding from your list, together with its theme tags and the stop "
+        "you recorded for it. The change is kept in the history log.</p>\n"
+        '<p class="muted">It changes nothing at your broker: if you still own the shares, or '
+        "a stop is still set there, they stay as they are.</p>\n"
+        f"{_summary(row)}\n{form}\n"
+        f'<p><a href="/holdings#holding-{row.id}">No, keep it</a></p>\n</section>'
+    )

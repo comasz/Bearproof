@@ -11,6 +11,7 @@ Nothing here fetches data, and nothing places, changes or cancels an order.
 from __future__ import annotations
 
 import argparse
+import csv
 import sqlite3
 import sys
 from collections.abc import Sequence
@@ -49,7 +50,8 @@ class ImportReport:
     fine: tuple[str, ...]
     skipped: tuple[RowProblem, ...]
 
-    def text(self) -> str:
+    def text(self, web: bool = False) -> str:
+        """The report in plain words. ``web`` words the last line for the Holdings page."""
         title = _TITLES[self.kind]
         count = len(self.fine)
         rows = f"{count} {'row is' if count == 1 else 'rows are'} fine"
@@ -72,9 +74,19 @@ class ImportReport:
         if self.saved and self.fine:
             lines.append("Done.")
         elif self.fine:
-            lines.append("Nothing was saved. Run the same command with --save to keep these rows.")
+            keep = (
+                "Press Save these rows to keep them."
+                if web
+                else "Run the same command with --save to keep these rows."
+            )
+            lines.append(f"Nothing was saved. {keep}")
         else:
-            lines.append("Nothing was saved. Fix the file and run the command again.")
+            again = (
+                "Fix the text and paste it again."
+                if web
+                else "Fix the file and run the command again."
+            )
+            lines.append(f"Nothing was saved. {again}")
         return "\n".join(lines) + "\n"
 
 
@@ -114,6 +126,22 @@ def read_csv(path: Path) -> str:
         raise ValueError(
             f"{path} is not plain text. Save it as CSV (UTF-8) from your spreadsheet and try again."
         ) from None
+
+
+def clean_pasted(text: str) -> str:
+    """Text pasted into the Holdings page: drop a leading byte-order mark and refuse a huge one.
+
+    Raises ``ValueError`` with a plain explanation when nothing is left or it is too big.
+    """
+    text = text.lstrip("\ufeff")
+    if len(text) > MAX_FILE_BYTES or len(text.encode("utf-8")) > MAX_FILE_BYTES:
+        raise ValueError(
+            f"The pasted text is over {MAX_FILE_BYTES // 1_000_000} MB, which is too big for a "
+            "list of holdings, prices or stops. Check it is the right file."
+        )
+    if not text.strip():
+        raise ValueError("Nothing was pasted. Paste the rows of your CSV file, header row first.")
+    return text
 
 
 def _scratch_copy(conn: sqlite3.Connection) -> sqlite3.Connection:
@@ -195,13 +223,19 @@ def run_import(
     """
     if kind not in _IMPORTERS:
         raise ValueError(f"Unknown import '{kind}'. Use one of: {', '.join(KINDS)}.")
-    if save:
-        return _IMPORTERS[kind](conn, text, settings, now, True)
-    scratch = _scratch_copy(conn)
     try:
-        return _IMPORTERS[kind](scratch, text, settings, now, False)
-    finally:
-        scratch.close()
+        if save:
+            return _IMPORTERS[kind](conn, text, settings, now, True)
+        scratch = _scratch_copy(conn)
+        try:
+            return _IMPORTERS[kind](scratch, text, settings, now, False)
+        finally:
+            scratch.close()
+    except csv.Error:
+        raise ValueError(
+            "The text could not be read as a CSV table (for example, one cell is far too long "
+            "or a quote is never closed). Save it again as CSV (UTF-8) from your spreadsheet."
+        ) from None
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -117,6 +117,20 @@ class HoldingEntry:
             return _fail(str(exc))
         return _done(f"{current.ticker} on {current.exchange} was updated.")
 
+    def delete(self, holding_id: int) -> EntryResult:
+        """Remove a holding with its tags and recorded stop. The change stays in the history log."""
+        current = self._holding(holding_id)
+        if current is None:
+            return _fail(GONE)
+        try:
+            self._holdings.delete(holding_id)
+        except LookupError:
+            return _fail(GONE)
+        return _done(
+            f"{current.ticker} on {current.exchange} was deleted from your list, with its theme "
+            "tags and recorded stop. Nothing was changed at your broker."
+        )
+
     # --- theme tags ---
 
     def set_tags(self, holding_id: int, text: str) -> EntryResult:

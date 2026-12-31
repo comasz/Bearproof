@@ -6,13 +6,14 @@ import re
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from html import unescape
 from pathlib import Path
 
 import pytest
 
 from bearproof.connectors.prices import Quote
 from bearproof.db.connection import connect
-from bearproof.db.holdings import HoldingsRepository
+from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
 from bearproof.db.stops import StopStore
 from bearproof.db.themes import ThemeStore
@@ -257,3 +258,232 @@ class TestChange:
         response = send(site, f"/holdings/{10**30}/price", {"price": "1"})
         assert response.status_code == 422
         assert "no longer in your list" in notice_text(response.text)
+
+
+class TestDelete:
+    def test_the_confirm_page_deletes_nothing(self, site: Site) -> None:
+        hid = add_abc(site)
+        response = site.client.get(f"/holdings/{hid}/delete")
+        assert response.status_code == 200
+        assert "Delete ABC on NYSE?" in response.text
+        assert f'action="/holdings/{hid}/delete"' in response.text
+        assert "changes nothing at your broker" in response.text
+        assert len(stored(site)) == 1
+
+    def test_the_holding_page_links_to_the_confirm_step(self, site: Site) -> None:
+        hid = add_abc(site)
+        assert f'<a href="/holdings/{hid}/delete">Delete this holding</a>' in (
+            site.client.get("/holdings").text
+        )
+
+    def test_confirming_deletes_and_shows_the_list_again(self, site: Site) -> None:
+        hid = add_abc(site)
+        response = send(site, f"/holdings/{hid}/delete", {"confirm": "yes"})
+        assert response.status_code == 200
+        assert "ABC on NYSE was deleted" in notice_text(response.text)
+        assert stored(site) == []
+        assert "No holdings yet" in response.text
+
+    def test_a_post_without_the_confirmation_deletes_nothing(self, site: Site) -> None:
+        hid = add_abc(site)
+        response = send(site, f"/holdings/{hid}/delete", {})
+        assert response.status_code == 422
+        assert "Confirm it first" in notice_text(response.text)
+        assert len(stored(site)) == 1
+
+    def test_a_missing_or_huge_id_is_explained(self, site: Site) -> None:
+        assert site.client.get("/holdings/99/delete").status_code == 404
+        assert "no longer in your list" in notice_text(site.client.get("/holdings/99/delete").text)
+        huge = 2**80
+        assert site.client.get(f"/holdings/{huge}/delete").status_code == 404
+        response = send(site, f"/holdings/{huge}/delete", {"confirm": "yes"})
+        assert response.status_code == 422
+
+    def test_the_delete_form_needs_the_token_and_the_same_site(self, site: Site) -> None:
+        hid = add_abc(site)
+        assert (
+            send(site, f"/holdings/{hid}/delete", {"confirm": "yes"}, token="x").status_code == 400
+        )
+        token = site.form_token("/holdings")
+        evil = site.post(
+            f"/holdings/{hid}/delete",
+            {"csrf": token, "confirm": "yes"},
+            Origin="https://evil.example",
+        )
+        assert evil.status_code == 400
+        assert len(stored(site)) == 1
+
+    def test_a_visitor_who_is_not_signed_in_cannot_see_or_delete(self, tmp_path: Path) -> None:
+        anonymous = Site(tmp_path, make_settings())
+        try:
+            conn = connect(anonymous.url)
+            try:
+                saved = HoldingsRepository(conn).add(
+                    Holding(ticker="ABC", exchange="NYSE", currency="USD", quantity=Decimal(1))
+                )
+            finally:
+                conn.close()
+            path = f"/holdings/{saved.id}/delete"
+            assert anonymous.client.get(path).headers["location"] == "/login"
+            assert anonymous.post(path, {"csrf": "x", "confirm": "yes"}).status_code == 303
+            assert len(stored(anonymous)) == 1
+        finally:
+            anonymous.client.close()
+
+
+HOLDINGS_CSV = "ticker,exchange,quantity\nABC,NYSE,10\nDEF.WA,,\nXYZ,,5\n"
+
+
+def pre_text(html: str) -> str:
+    match = re.search(r'<pre class="report">(.*?)</pre>', html, re.S)
+    assert match, html
+    return match.group(1)
+
+
+def preview(site: Site, kind: str, text: str, token: str | None = None):  # type: ignore[no-untyped-def]
+    return send(site, "/holdings/import/preview", {"kind": kind, "text": text}, token)
+
+
+def hidden_text(html: str) -> str:
+    match = re.search(r'<input type="hidden" name="text" value="([^"]*)">', html, re.S)
+    assert match, html
+    return unescape(match.group(1))
+
+
+class TestImport:
+    def test_the_page_has_a_paste_form(self, site: Site) -> None:
+        page = site.client.get("/holdings").text
+        assert 'action="/holdings/import/preview"' in page
+        assert "<textarea" in page
+        for code in ("holdings", "prices", "stops"):
+            assert f'<option value="{code}">' in page
+
+    def test_a_preview_shows_the_rows_and_keeps_nothing(self, site: Site) -> None:
+        response = preview(site, "holdings", HOLDINGS_CSV)
+        assert response.status_code == 200
+        report = pre_text(response.text)
+        assert "2 rows are fine, 1 skipped." in report
+        assert "ABC on NYSE: quantity 10" in report
+        assert "Line 4:" in report
+        assert "Press Save these rows to keep them." in report
+        assert "--save" not in response.text
+        assert 'action="/holdings/import/save"' in response.text
+        assert stored(site) == []
+
+    def test_confirming_saves_the_previewed_text(self, site: Site) -> None:
+        shown = preview(site, "holdings", HOLDINGS_CSV)
+        done = send(
+            site,
+            "/holdings/import/save",
+            {"kind": "holdings", "text": hidden_text(shown.text)},
+        )
+        assert done.status_code == 200
+        report = pre_text(done.text)
+        assert "2 rows saved, 1 skipped." in report and "Done." in report
+        assert "Save these rows" not in done.text
+        assert sorted(t for _, t, _ in stored(site)) == ["ABC", "DEF"]
+
+    def test_saving_the_same_rows_twice_adds_nothing_new(self, site: Site) -> None:
+        for _ in range(2):
+            send(site, "/holdings/import/save", {"kind": "holdings", "text": HOLDINGS_CSV})
+        assert len(stored(site)) == 2
+
+    def test_prices_and_stops_go_through_the_same_steps(self, site: Site) -> None:
+        add_abc(site)
+        today = site.clock.now.date().isoformat()
+        prices = f"ticker,exchange,price,date\nABC,NYSE,13.10,{today}\n"
+        shown = preview(site, "prices", prices)
+        assert "ABC on NYSE: 13.10 dated" in pre_text(shown.text)
+        assert "No price yet" in site.client.get("/holdings").text
+        send(site, "/holdings/import/save", {"kind": "prices", "text": prices})
+        assert "13.10 USD" in site.client.get("/holdings").text
+        stops = f"ticker,exchange,trigger,limit,date\nABC,NYSE,11,10,{today}\n"
+        assert "trigger 11" in pre_text(preview(site, "stops", stops).text)
+        assert "No stop recorded" in site.client.get("/holdings").text
+        send(site, "/holdings/import/save", {"kind": "stops", "text": stops})
+        assert "Trigger 11" in site.client.get("/holdings").text
+
+    def test_nothing_to_keep_has_no_save_button(self, site: Site) -> None:
+        response = preview(site, "holdings", "ticker,exchange,quantity\nXYZ,,5\n")
+        assert "0 rows are fine, 1 skipped." in pre_text(response.text)
+        assert "Fix the text and paste it again." in pre_text(response.text)
+        assert "/holdings/import/save" not in response.text
+
+    def test_what_the_file_contains_is_escaped(self, site: Site) -> None:
+        evil = 'ticker,exchange,quantity\n"<script>alert(1)</script>",NYSE,"1"\n'
+        report = pre_text(preview(site, "holdings", evil).text)
+        assert "<script>" not in report
+        text = preview(site, "holdings", 'ticker,exchange,notes\nABC,NYSE,"\'"><b>x"\n').text
+        assert "<b>x" not in text
+        # the carried text survives a round trip through the hidden field exactly
+        sample = 'ticker,exchange,notes\r\nABC,NYSE,"a ""quoted"" <b> & more"\r\n'
+        assert hidden_text(preview(site, "holdings", sample).text) == sample
+
+    def test_a_bad_paste_is_explained_on_the_holdings_page(self, site: Site) -> None:
+        empty = preview(site, "holdings", "   \n")
+        assert empty.status_code == 422
+        assert "Nothing was pasted" in notice_text(empty.text)
+        assert "Add a holding" in empty.text
+        wrong = preview(site, "holdings", "foo,bar\n1,2\n")
+        assert wrong.status_code == 422
+        assert "The CSV could not be used." in notice_text(wrong.text)
+        unknown = preview(site, "orders", HOLDINGS_CSV)
+        assert unknown.status_code == 422
+        assert stored(site) == []
+
+    def test_text_over_two_megabytes_is_refused_not_read(self, site: Site) -> None:
+        big = "ticker,exchange\n" + "ABC,NYSE\n" * 250_000
+        response = preview(site, "holdings", big)
+        assert response.status_code == 422
+        assert "too big" in notice_text(response.text)
+        assert stored(site) == []
+
+    def test_a_body_beyond_the_route_limit_is_refused(self, site: Site) -> None:
+        response = preview(site, "holdings", "x" * 6_500_000)
+        assert response.status_code == 400
+        assert stored(site) == []
+
+    def test_other_forms_keep_the_small_limit(self, site: Site) -> None:
+        response = send(site, "/holdings/add", {**ADD, "notes": "x" * 9000})
+        assert response.status_code == 400
+
+    def test_a_cell_too_long_for_the_csv_reader_is_explained(self, site: Site) -> None:
+        cell = "ticker,exchange,notes\nABC,NYSE," + "x" * 200_000 + "\n"
+        response = preview(site, "holdings", cell)
+        assert response.status_code == 422
+        assert "could not be read as a CSV table" in notice_text(response.text)
+
+    def test_the_forms_need_the_token_and_the_same_site(self, site: Site) -> None:
+        for path in ("/holdings/import/preview", "/holdings/import/save"):
+            wrong = send(site, path, {"kind": "holdings", "text": HOLDINGS_CSV}, token="x")
+            assert wrong.status_code == 400
+            token = site.form_token("/holdings")
+            evil = site.post(
+                path,
+                {"csrf": token, "kind": "holdings", "text": HOLDINGS_CSV},
+                Origin="https://evil.example",
+            )
+            assert evil.status_code == 400
+        assert stored(site) == []
+
+    def test_a_visitor_who_is_not_signed_in_is_sent_to_sign_in_without_reading_the_body(
+        self, tmp_path: Path
+    ) -> None:
+        anonymous = Site(tmp_path, make_settings())
+        try:
+            for path in ("/holdings/import/preview", "/holdings/import/save"):
+                response = anonymous.post(
+                    path, {"csrf": "x", "kind": "holdings", "text": HOLDINGS_CSV}
+                )
+                assert response.status_code == 303
+                assert response.headers["location"] == "/login"
+            assert stored(anonymous) == []
+        finally:
+            anonymous.client.close()
+
+    def test_a_date_in_the_future_is_checked_in_the_owners_time_zone(self, site: Site) -> None:
+        add_abc(site)
+        prices = "ticker,exchange,price,date\nABC,NYSE,13.10,2099-01-01\n"
+        report = pre_text(preview(site, "prices", prices).text)
+        assert "0 rows are fine, 1 skipped." in report
+        assert "future" in report

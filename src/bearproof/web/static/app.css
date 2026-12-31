@@ -330,3 +330,17 @@ select {
 .holding summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; padding: 0.5rem 0; }
 .holding form { margin-bottom: 1rem; }
 ul.facts { margin-bottom: 0.5rem; }
+
+button.danger { background: var(--danger); color: var(--accent-text); }
+
+textarea {
+  width: 100%;
+  font: inherit;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+pre.report { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 1rem; font: inherit; }

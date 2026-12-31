@@ -9,7 +9,14 @@ import pytest
 from bearproof.db import Holding, HoldingsRepository, connect, migrate
 from bearproof.db.prices import PriceStore
 from bearproof.db.themes import ThemeStore
-from bearproof.import_data import MAX_FILE_BYTES, main, read_csv, run_import, today_for
+from bearproof.import_data import (
+    MAX_FILE_BYTES,
+    clean_pasted,
+    main,
+    read_csv,
+    run_import,
+    today_for,
+)
 from bearproof.manual_prices import build_manual_quote, record_manual_price
 from bearproof.settings import load_settings
 
@@ -203,3 +210,37 @@ def test_the_command_explains_a_missing_file_and_exits_with_one(
     assert main(["stops", str(tmp_path / "nope.csv")]) == 1
     err = capsys.readouterr().err
     assert "could not be imported" in err and "was not found" in err
+
+
+def test_the_web_wording_does_not_mention_a_command(conn: sqlite3.Connection) -> None:
+    report = run_import("holdings", HOLDINGS_CSV, conn, SETTINGS, NOW, save=False)
+    text = report.text(web=True)
+    assert "Press Save these rows to keep them." in text
+    assert "--save" not in text
+    empty = run_import("holdings", "ticker,exchange\n", conn, SETTINGS, NOW, save=False)
+    assert "Fix the text and paste it again." in empty.text(web=True)
+    assert "Fix the file and run the command again." in empty.text()
+
+
+def test_pasted_text_loses_a_byte_order_mark_and_must_have_content() -> None:
+    assert clean_pasted("\ufeffticker,exchange\n") == "ticker,exchange\n"
+    for blank in ("", "  \r\n\t", "\ufeff"):
+        with pytest.raises(ValueError, match="Nothing was pasted"):
+            clean_pasted(blank)
+
+
+def test_pasted_text_over_the_size_cap_is_refused() -> None:
+    assert clean_pasted("a" * MAX_FILE_BYTES) == "a" * MAX_FILE_BYTES
+    with pytest.raises(ValueError, match="too big"):
+        clean_pasted("a" * (MAX_FILE_BYTES + 1))
+    # a character that takes three bytes counts as three
+    with pytest.raises(ValueError, match="too big"):
+        clean_pasted("€" * (MAX_FILE_BYTES // 3 + 1))
+
+
+def test_a_table_the_csv_reader_cannot_read_is_explained(conn: sqlite3.Connection) -> None:
+    huge_cell = "ticker,exchange,notes\nABC,NYSE," + "x" * 200_000 + "\n"
+    for save in (False, True):
+        with pytest.raises(ValueError, match="could not be read as a CSV table"):
+            run_import("holdings", huge_cell, conn, SETTINGS, NOW, save=save)
+    assert count(conn, "holdings") == 0
