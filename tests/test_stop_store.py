@@ -120,3 +120,15 @@ def test_a_future_date_is_refused_and_leaves_the_old_stop(
     with pytest.raises(StopRecordError, match="in the future"):
         store.record(hid, Decimal("11"), None, date(2026, 12, 30), NOW)
     assert store.get(hid) == SetStop(Decimal("10"), None, TODAY)
+
+
+def test_the_owners_own_date_decides_what_is_in_the_future(
+    stores: tuple[HoldingsRepository, StopStore],
+) -> None:
+    repo, store = stores
+    hid = add(repo, "ABC")
+    # 22:00 on 29 Dec in UTC is already 30 Dec for someone in Warsaw.
+    store.record(hid, Decimal("10"), None, date(2026, 12, 30), NOW, today=date(2026, 12, 30))
+    assert store.get(hid) == SetStop(Decimal("10"), None, date(2026, 12, 30))
+    with pytest.raises(StopRecordError, match="in the future"):
+        store.record(hid, Decimal("10"), None, date(2026, 12, 31), NOW, today=date(2026, 12, 30))
