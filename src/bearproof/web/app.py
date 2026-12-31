@@ -29,6 +29,7 @@ from bearproof.db.auth import AuthStore
 from bearproof.db.connection import connect
 from bearproof.db.migrations import migrate
 from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.entry import GONE as GONE_HOLDING
 from bearproof.entry import EntryResult, HoldingEntry
 from bearproof.messages import Message
 from bearproof.risk.profile import load_profile
@@ -406,6 +407,29 @@ class WebApp:
         hid = int(request.path_params["holding_id"])
         return await self._entry(request, lambda entry, form: entry.clear_stop(hid))
 
+    async def holding_delete_ask(self, request: Request) -> Response:
+        """Show the "are you sure" page. Reading only: nothing is deleted by this request."""
+        signed_in = await self._signed_in(request)
+        if signed_in is None:
+            return RedirectResponse("/login", status_code=303)
+        hid = int(request.path_params["holding_id"])
+        rows = await self._holding_rows()
+        row = next((r for r in rows if r.id == hid), None)
+        if row is None:
+            html = pages.holdings_page(signed_in[1], rows, GONE_HOLDING, failed=True)
+            return self._page(html, 404)
+        return self._page(pages.delete_confirm_page(signed_in[1], row))
+
+    async def holding_delete(self, request: Request) -> Response:
+        hid = int(request.path_params["holding_id"])
+
+        def action(entry: HoldingEntry, form: dict[str, str]) -> EntryResult:
+            if form.get("confirm") != "yes":
+                return EntryResult(False, "The holding was not deleted. Confirm it first.")
+            return entry.delete(hid)
+
+        return await self._entry(request, action)
+
     async def holding_price(self, request: Request) -> Response:
         hid = int(request.path_params["holding_id"])
         return await self._entry(request, lambda entry, form: entry.enter_price(hid, form))
@@ -453,6 +477,8 @@ def create_app(settings: Settings, database_url: str, clock: Clock | None = None
         Route("/holdings/{holding_id:int}/stop", web.holding_stop, methods=["POST"]),
         Route("/holdings/{holding_id:int}/stop/clear", web.holding_stop_clear, methods=["POST"]),
         Route("/holdings/{holding_id:int}/price", web.holding_price, methods=["POST"]),
+        Route("/holdings/{holding_id:int}/delete", web.holding_delete_ask, methods=["GET"]),
+        Route("/holdings/{holding_id:int}/delete", web.holding_delete, methods=["POST"]),
         Route("/login", web.login_form, methods=["GET"]),
         Route("/login", web.login_submit, methods=["POST"]),
         Route("/login/code", web.code_form, methods=["GET"]),

@@ -330,3 +330,5 @@ select {
 .holding summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; padding: 0.5rem 0; }
 .holding form { margin-bottom: 1rem; }
 ul.facts { margin-bottom: 0.5rem; }
+
+button.danger { background: var(--danger); color: var(--accent-text); }

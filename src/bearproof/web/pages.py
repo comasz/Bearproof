@@ -6,7 +6,7 @@ from datetime import datetime
 from html import escape
 
 from bearproof.web.history_chart import HistoryChart
-from bearproof.web.holdings_page import HoldingEntryRow, render_holdings
+from bearproof.web.holdings_page import HoldingEntryRow, render_delete_confirm, render_holdings
 from bearproof.web.overview import OverviewData
 from bearproof.web.overview_view import render_overview
 
@@ -121,6 +121,13 @@ def holdings_page(
         f"{render_holdings(rows, csrf_token)}\n</main>"
     )
     return _signed_in_page("Holdings", csrf_token, "/holdings", main)
+
+
+def delete_confirm_page(csrf_token: str, row: HoldingEntryRow) -> str:
+    main = (
+        f'<main class="wide">\n<h1>Holdings</h1>\n{render_delete_confirm(row, csrf_token)}\n</main>'
+    )
+    return _signed_in_page("Delete a holding", csrf_token, "/holdings", main)
 
 
 def message_page(title: str, text: str) -> str:

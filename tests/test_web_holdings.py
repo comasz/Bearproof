@@ -12,7 +12,7 @@ import pytest
 
 from bearproof.connectors.prices import Quote
 from bearproof.db.connection import connect
-from bearproof.db.holdings import HoldingsRepository
+from bearproof.db.holdings import Holding, HoldingsRepository
 from bearproof.db.prices import PriceStore
 from bearproof.db.stops import StopStore
 from bearproof.db.themes import ThemeStore
@@ -257,3 +257,74 @@ class TestChange:
         response = send(site, f"/holdings/{10**30}/price", {"price": "1"})
         assert response.status_code == 422
         assert "no longer in your list" in notice_text(response.text)
+
+
+class TestDelete:
+    def test_the_confirm_page_deletes_nothing(self, site: Site) -> None:
+        hid = add_abc(site)
+        response = site.client.get(f"/holdings/{hid}/delete")
+        assert response.status_code == 200
+        assert "Delete ABC on NYSE?" in response.text
+        assert f'action="/holdings/{hid}/delete"' in response.text
+        assert "changes nothing at your broker" in response.text
+        assert len(stored(site)) == 1
+
+    def test_the_holding_page_links_to_the_confirm_step(self, site: Site) -> None:
+        hid = add_abc(site)
+        assert f'<a href="/holdings/{hid}/delete">Delete this holding</a>' in (
+            site.client.get("/holdings").text
+        )
+
+    def test_confirming_deletes_and_shows_the_list_again(self, site: Site) -> None:
+        hid = add_abc(site)
+        response = send(site, f"/holdings/{hid}/delete", {"confirm": "yes"})
+        assert response.status_code == 200
+        assert "ABC on NYSE was deleted" in notice_text(response.text)
+        assert stored(site) == []
+        assert "No holdings yet" in response.text
+
+    def test_a_post_without_the_confirmation_deletes_nothing(self, site: Site) -> None:
+        hid = add_abc(site)
+        response = send(site, f"/holdings/{hid}/delete", {})
+        assert response.status_code == 422
+        assert "Confirm it first" in notice_text(response.text)
+        assert len(stored(site)) == 1
+
+    def test_a_missing_or_huge_id_is_explained(self, site: Site) -> None:
+        assert site.client.get("/holdings/99/delete").status_code == 404
+        assert "no longer in your list" in notice_text(site.client.get("/holdings/99/delete").text)
+        huge = 2**80
+        assert site.client.get(f"/holdings/{huge}/delete").status_code == 404
+        response = send(site, f"/holdings/{huge}/delete", {"confirm": "yes"})
+        assert response.status_code == 422
+
+    def test_the_delete_form_needs_the_token_and_the_same_site(self, site: Site) -> None:
+        hid = add_abc(site)
+        assert (
+            send(site, f"/holdings/{hid}/delete", {"confirm": "yes"}, token="x").status_code == 400
+        )
+        token = site.form_token("/holdings")
+        evil = site.post(
+            f"/holdings/{hid}/delete",
+            {"csrf": token, "confirm": "yes"},
+            Origin="https://evil.example",
+        )
+        assert evil.status_code == 400
+        assert len(stored(site)) == 1
+
+    def test_a_visitor_who_is_not_signed_in_cannot_see_or_delete(self, tmp_path: Path) -> None:
+        anonymous = Site(tmp_path, make_settings())
+        try:
+            conn = connect(anonymous.url)
+            try:
+                saved = HoldingsRepository(conn).add(
+                    Holding(ticker="ABC", exchange="NYSE", currency="USD", quantity=Decimal(1))
+                )
+            finally:
+                conn.close()
+            path = f"/holdings/{saved.id}/delete"
+            assert anonymous.client.get(path).headers["location"] == "/login"
+            assert anonymous.post(path, {"csrf": "x", "confirm": "yes"}).status_code == 303
+            assert len(stored(anonymous)) == 1
+        finally:
+            anonymous.client.close()
