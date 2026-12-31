@@ -217,6 +217,7 @@ def import_stops(
     prices: PriceStore,
     preview: StopPreview,
     now: datetime,
+    today: date | None = None,
 ) -> StopImportResult:
     """Record the good rows. A row for a holding that is not in the list is skipped and reported."""
     listed = holdings.list_all()
@@ -244,7 +245,7 @@ def import_stops(
             continue
         assert entry.trigger is not None
         try:
-            stops.record(holding.id, entry.trigger, entry.limit, entry.set_on, now)
+            stops.record(holding.id, entry.trigger, entry.limit, entry.set_on, now, today)
         except (StopRecordError, LookupError) as exc:
             skipped.append(RowProblem(0, f"{entry.ticker}: {exc}"))
             continue

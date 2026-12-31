@@ -79,9 +79,14 @@ class StopStore:
         limit: Decimal | None,
         set_on: date,
         now: datetime,
+        today: date | None = None,
     ) -> SetStop:
-        """Record (or replace) the stop set for a holding. ``now`` also gives today's date."""
-        check_stop(trigger, limit, set_on, now.astimezone(UTC).date())
+        """Record (or replace) the stop set for a holding.
+
+        A stop dated after ``today`` is refused. ``today`` is the owner's own date; without it
+        the date in UTC is used, which can be a day behind for someone east of Greenwich.
+        """
+        check_stop(trigger, limit, set_on, today or now.astimezone(UTC).date())
         with self._conn:
             if (
                 self._conn.execute("SELECT 1 FROM holdings WHERE id = ?", (holding_id,)).fetchone()

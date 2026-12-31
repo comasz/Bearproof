@@ -162,8 +162,11 @@ def _import_prices(
 def _import_stops(
     conn: sqlite3.Connection, text: str, settings: Settings, now: datetime, saved: bool
 ) -> ImportReport:
-    preview = parse_stops_csv(text, today=today_for(settings, now))
-    result = import_stops(HoldingsRepository(conn), StopStore(conn), PriceStore(conn), preview, now)
+    today = today_for(settings, now)
+    preview = parse_stops_csv(text, today=today)
+    result = import_stops(
+        HoldingsRepository(conn), StopStore(conn), PriceStore(conn), preview, now, today
+    )
     fine = [
         f"{e.ticker} on {e.exchange}: trigger {e.trigger}, "
         + (f"limit {e.limit}" if e.limit is not None else "no limit (stop market)")
