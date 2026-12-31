@@ -29,11 +29,13 @@ from bearproof.db.auth import AuthStore
 from bearproof.db.connection import connect
 from bearproof.db.migrations import migrate
 from bearproof.db.risk_history import RiskHistoryStore
+from bearproof.entry import EntryResult, HoldingEntry
 from bearproof.messages import Message
 from bearproof.risk.profile import load_profile
 from bearproof.settings import Settings
 from bearproof.web import pages
 from bearproof.web.history_chart import RANGES, HistoryChart, build_history, range_key
+from bearproof.web.holdings_page import HoldingEntryRow, build_holding_rows
 from bearproof.web.overview import OverviewData
 from bearproof.web.overview_data import build_overview
 
@@ -329,6 +331,85 @@ class WebApp:
 
         return await run_in_threadpool(job)
 
+    # --- holdings entry ---
+
+    async def holdings(self, request: Request) -> Response:
+        signed_in = await self._signed_in(request)
+        if signed_in is None:
+            return RedirectResponse("/login", status_code=303)
+        rows = await self._holding_rows()
+        return self._page(pages.holdings_page(signed_in[1], rows))
+
+    async def _holding_rows(self) -> list[HoldingEntryRow]:
+        url = self.database_url
+        now = self.clock()
+        zone = self.settings.general.timezone
+
+        def job() -> list[HoldingEntryRow]:
+            conn = connect(url)
+            try:
+                return build_holding_rows(conn, now, zone)
+            finally:
+                conn.close()
+
+        return await run_in_threadpool(job)
+
+    async def _entry(
+        self, request: Request, action: Callable[[HoldingEntry, dict[str, str]], EntryResult]
+    ) -> Response:
+        """Run one form on the Holdings page: same-origin, signed in, form token, then the work.
+
+        The page is drawn again with what happened, so a refusal keeps the owner where they are.
+        """
+        form = await self._post_form(request)
+        if form is None:
+            return self._bad_form()
+        signed_in = await self._signed_in(request)
+        if signed_in is None:
+            return RedirectResponse("/login", status_code=303)
+        if not csrf_matches(signed_in[1], form.get("csrf", "")):
+            return self._bad_form()
+        url = self.database_url
+        settings = self.settings
+        now = self.clock()
+
+        def job() -> tuple[EntryResult, list[HoldingEntryRow]]:
+            conn = connect(url)
+            try:
+                result = action(HoldingEntry(conn, settings, now), form)
+                return result, build_holding_rows(conn, now, settings.general.timezone)
+            finally:
+                conn.close()
+
+        result, rows = await run_in_threadpool(job)
+        html = pages.holdings_page(signed_in[1], rows, result.message, failed=not result.ok)
+        return self._page(html, 200 if result.ok else 422)
+
+    async def holding_add(self, request: Request) -> Response:
+        return await self._entry(request, lambda entry, form: entry.add(form))
+
+    async def holding_edit(self, request: Request) -> Response:
+        hid = int(request.path_params["holding_id"])
+        return await self._entry(request, lambda entry, form: entry.edit(hid, form))
+
+    async def holding_tags(self, request: Request) -> Response:
+        hid = int(request.path_params["holding_id"])
+        return await self._entry(
+            request, lambda entry, form: entry.set_tags(hid, form.get("themes", ""))
+        )
+
+    async def holding_stop(self, request: Request) -> Response:
+        hid = int(request.path_params["holding_id"])
+        return await self._entry(request, lambda entry, form: entry.record_stop(hid, form))
+
+    async def holding_stop_clear(self, request: Request) -> Response:
+        hid = int(request.path_params["holding_id"])
+        return await self._entry(request, lambda entry, form: entry.clear_stop(hid))
+
+    async def holding_price(self, request: Request) -> Response:
+        hid = int(request.path_params["holding_id"])
+        return await self._entry(request, lambda entry, form: entry.enter_price(hid, form))
+
     async def logout(self, request: Request) -> Response:
         form = await self._post_form(request)
         if form is None:
@@ -365,6 +446,13 @@ def create_app(settings: Settings, database_url: str, clock: Clock | None = None
     web = WebApp(settings, database_url, clock)
     routes = [
         Route("/", web.overview, methods=["GET"]),
+        Route("/holdings", web.holdings, methods=["GET"]),
+        Route("/holdings/add", web.holding_add, methods=["POST"]),
+        Route("/holdings/{holding_id:int}/edit", web.holding_edit, methods=["POST"]),
+        Route("/holdings/{holding_id:int}/tags", web.holding_tags, methods=["POST"]),
+        Route("/holdings/{holding_id:int}/stop", web.holding_stop, methods=["POST"]),
+        Route("/holdings/{holding_id:int}/stop/clear", web.holding_stop_clear, methods=["POST"]),
+        Route("/holdings/{holding_id:int}/price", web.holding_price, methods=["POST"]),
         Route("/login", web.login_form, methods=["GET"]),
         Route("/login", web.login_submit, methods=["POST"]),
         Route("/login/code", web.code_form, methods=["GET"]),

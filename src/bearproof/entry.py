@@ -25,6 +25,7 @@ from bearproof.settings import Settings
 from bearproof.stops_import import StopPreview, build_stop_entry, import_stops
 
 MAX_NOTES_LENGTH = 500
+_MAX_ID = 2**63 - 1  # the largest whole number SQLite keeps
 GONE = "That holding is no longer in your list. Reload the page."
 
 
@@ -59,6 +60,8 @@ class HoldingEntry:
             self._today_error = None
 
     def _holding(self, holding_id: int) -> Holding | None:
+        if not 0 < holding_id <= _MAX_ID:  # an id from a web address can be any size
+            return None
         return self._holdings.get(holding_id)
 
     @staticmethod

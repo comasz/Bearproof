@@ -6,6 +6,7 @@ from datetime import datetime
 from html import escape
 
 from bearproof.web.history_chart import HistoryChart
+from bearproof.web.holdings_page import HoldingEntryRow, render_holdings
 from bearproof.web.overview import OverviewData
 from bearproof.web.overview_view import render_overview
 
@@ -69,6 +70,27 @@ def code_page(csrf_token: str, notice: str | None = None) -> str:
     return _page("Enter your code", body)
 
 
+MENU = (("/", "Overview"), ("/holdings", "Holdings"))
+
+
+def _signed_in_page(title: str, csrf_token: str, current: str, main: str) -> str:
+    """The signed-in shell: header with sign-out, the page, and the bottom menu."""
+    links = "".join(
+        f'<a href="{path}"' + (' aria-current="page"' if path == current else "") + f">{label}</a>"
+        for path, label in MENU
+    )
+    body = (
+        '<header class="bar"><strong>Bearproof</strong>\n'
+        '<form method="post" action="/logout">\n'
+        f'<input type="hidden" name="csrf" value="{escape(csrf_token, quote=True)}">\n'
+        '<button type="submit" class="link">Sign out</button>\n'
+        "</form></header>\n"
+        f"{main}\n"
+        f'<nav class="menu" aria-label="Pages">{links}</nav>'
+    )
+    return _page(title, body)
+
+
 def overview_page(
     csrf_token: str,
     data: OverviewData,
@@ -78,17 +100,27 @@ def overview_page(
     history: HistoryChart | None = None,
     open_history: bool = False,
 ) -> str:
-    body = (
-        '<header class="bar"><strong>Bearproof</strong>\n'
-        '<form method="post" action="/logout">\n'
-        f'<input type="hidden" name="csrf" value="{escape(csrf_token, quote=True)}">\n'
-        '<button type="submit" class="link">Sign out</button>\n'
-        "</form></header>\n"
+    main = (
         '<main class="wide">\n<h1>Overview</h1>\n'
         f"{_notice(notice, info=True)}"
         f"{render_overview(data, now, timezone, history, open_history)}\n</main>"
     )
-    return _page("Overview", body)
+    return _signed_in_page("Overview", csrf_token, "/", main)
+
+
+def holdings_page(
+    csrf_token: str,
+    rows: list[HoldingEntryRow],
+    notice: str | None = None,
+    failed: bool = False,
+) -> str:
+    """The Holdings page. ``notice`` says what the last form did; ``failed`` marks a refusal."""
+    main = (
+        '<main class="wide">\n<h1>Holdings</h1>\n'
+        f"{_notice(notice, info=not failed)}"
+        f"{render_holdings(rows, csrf_token)}\n</main>"
+    )
+    return _signed_in_page("Holdings", csrf_token, "/holdings", main)
 
 
 def message_page(title: str, text: str) -> str:
