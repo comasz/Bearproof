@@ -138,6 +138,8 @@ def test_secrets_come_from_environment_and_are_not_in_repr() -> None:
         "[connectors]\nnbp_max_requests_per_minute = 0\n",
         "[connectors]\nalphavantage_max_requests_per_minute = 0\n",
         "[connectors]\nalphavantage_max_requests_per_day = 0\n",
+        "[connectors]\ngpw_max_requests_per_minute = 0\n",
+        "[connectors]\ngpw_max_requests_per_minute = 11\n",
         "[connectors]\nfred_max_requests_per_minute = 0\n",
         "[connectors]\nfred_max_requests_per_minute = 121\n",
         "[connectors]\ncboe_max_requests_per_minute = 0\n",
@@ -159,6 +161,7 @@ def test_connector_defaults() -> None:
     assert c.stooq_max_requests_per_minute == 20
     assert c.alphavantage_max_requests_per_minute == 5
     assert c.alphavantage_max_requests_per_day == 25
+    assert c.gpw_max_requests_per_minute == 2
     assert c.max_retries == 3
 
 

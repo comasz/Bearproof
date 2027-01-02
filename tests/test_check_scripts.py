@@ -30,3 +30,7 @@ def test_licence_rules() -> None:
     assert not is_compatible("GNU General Public License v3 (GPLv3)")
     assert not is_compatible("GNU Affero General Public License v3")
     assert not is_compatible("")
+
+
+def test_spreadsheet_files_are_flagged() -> None:
+    assert find_banned(["archive.xls", "a/b/prices.XLSX"]) == ["archive.xls", "a/b/prices.XLSX"]

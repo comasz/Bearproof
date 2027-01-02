@@ -16,9 +16,11 @@ from bearproof.db.readings import ReadingStore
 from bearproof.db.risk_history import RiskHistoryStore
 from bearproof.db.status import CollectorRun, RunStatusStore
 from bearproof.fetch_data import listings_from_holdings, run_due, run_fetch
+from bearproof.risk.liquidity import DailyBar
 from bearproof.risk.profile import Profile, ProfileError, parse_profile
 from bearproof.settings import Secrets, load_settings
-from tests.fakes import FakeClock, FakeTransport, ok
+from tests.fakes import FakeBytesTransport, FakeClock, FakeTransport, file_ok, ok
+from tests.test_gpw import HEADINGS, make_xls
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=UTC)
 KEY = "dummy-finnhub-value"
@@ -118,7 +120,7 @@ def setup(*holdings: Holding):
     return conn
 
 
-def run(conn, transport: FakeTransport, key: str = KEY):
+def run(conn, transport: FakeTransport, key: str = KEY, archive=None):
     fake = FakeClock()
     return run_fetch(
         conn,
@@ -128,6 +130,7 @@ def run(conn, transport: FakeTransport, key: str = KEY):
         clock=lambda: NOW,
         sleep=fake.sleep,
         profile=WITHOUT_FRED,
+        archive_transport=archive,
     )
 
 
@@ -1152,3 +1155,74 @@ def test_the_score_is_not_run_when_only_prices_are_due() -> None:
     RunStatusStore(conn)  # no earlier runs: prices and rates are due, no indicator step applies
     report, _ = due(conn, FakeTransport(router=router()), NOW)
     assert report is not None and not report.ran_score
+
+
+# --- Warsaw prices from the exchange's price archive ------------------------------------------
+
+ARCHIVE_ROBOTS = file_ok(b"User-agent: *\nDisallow: /pub/NEWCONNECT/DI/EUROSNACK\n")
+
+
+def archive_file(day: str = "2026-12-07"):
+    rows = [
+        list(HEADINGS),
+        [day, "DEF", "PLDEF0000012", "PLN", 10.0, 11.0, 9.5, 10.8, 2.857, 700.0, 9.0, 7.0],
+    ]
+    return file_ok(make_xls(rows))
+
+
+def test_a_warsaw_holding_is_priced_from_the_archive_before_stooq_is_tried() -> None:
+    conn = setup(DEF)
+    transport = FakeTransport(router=router())
+    archive = FakeBytesTransport([ARCHIVE_ROBOTS, archive_file()])
+    report = run(conn, transport, archive=archive)
+    quote = PriceStore(conn).latest("DEF", "GPW")
+    assert quote and quote.source == "GPW archive" and quote.price == Decimal("10.8")
+    assert quote.end_of_day and quote.as_of.date() == date(2026, 12, 7)
+    assert not [c for c in transport.calls if "stooq" in c.url]
+    assert "1 of 1 prices are up to date." in report.text()
+    # The day's figures are kept as history, and the downloaded day is kept as text.
+    assert [b.close for b in BarStore(conn).bars("DEF", "GPW")] == [Decimal("10.8")]
+    kept = PriceStore(conn).latest_raw("GPW archive", "session 2026-12-07")
+    assert kept is not None and kept[0] == 200 and "PLDEF0000012" in kept[1]
+
+
+def test_a_second_run_the_same_day_does_not_download_again() -> None:
+    conn = setup(DEF)
+    archive = FakeBytesTransport([ARCHIVE_ROBOTS, archive_file()])
+    run(conn, FakeTransport(router=router()), archive=archive)
+    assert len(archive.calls) == 2
+    again = FakeBytesTransport([])
+    run(conn, FakeTransport(router=router()), archive=again)
+    assert again.calls == []
+    # A holding added later the same day is priced from what was kept.
+    HoldingsRepository(conn).add(Holding("DEF2", "GPW", "PLN"))
+    run(conn, FakeTransport(router=router()), archive=again)
+    assert again.calls == []
+
+
+def test_a_refused_download_is_explained_not_retried_and_stooq_is_the_fallback() -> None:
+    conn = setup(DEF)
+    archive = FakeBytesTransport([ARCHIVE_ROBOTS, file_ok(b"", 403)])
+    report = run(conn, FakeTransport(router=router()), archive=archive)
+    assert "refused the download" in report.text()
+    quote = PriceStore(conn).latest("DEF", "GPW")
+    assert quote is not None and quote.source == "Stooq"
+    assert PriceStore(conn).latest_raw("GPW archive", "session 2026-12-07") is not None
+    again = FakeBytesTransport([])
+    run(conn, FakeTransport(router=router()), archive=again)
+    assert again.calls == []
+
+
+def test_the_previous_close_comes_from_the_kept_history() -> None:
+    conn = setup(DEF)
+    BarStore(conn).save_bars(
+        "DEF",
+        "GPW",
+        [DailyBar(date(2026, 12, 4), Decimal("10"), Decimal("9"), Decimal("10.0"), 100)],
+        "GPW archive",
+        NOW,
+    )
+    archive = FakeBytesTransport([ARCHIVE_ROBOTS, archive_file()])
+    run(conn, FakeTransport(router=router()), archive=archive)
+    quote = PriceStore(conn).latest("DEF", "GPW")
+    assert quote and quote.previous_close == Decimal("10.0")

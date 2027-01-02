@@ -6,7 +6,9 @@ from bearproof.connectors.http import (
     RateLimiter,
     Response,
     RetryPolicy,
+    UrllibBytesTransport,
     UrllibTransport,
+    _SecureRedirects,
 )
 from tests.fakes import FakeClock, FakeTransport, ok
 
@@ -115,3 +117,34 @@ def test_real_transport_refuses_plain_http() -> None:
 
 def test_response_is_plain_data() -> None:
     assert Response(200, "a", {}).status == 200
+
+
+def test_bytes_transport_refuses_an_address_that_is_not_https() -> None:
+    with pytest.raises(ConnectorError):
+        UrllibBytesTransport().get("http://example.invalid/file", {}, {}, 1.0)
+
+
+def test_redirects_to_an_insecure_address_are_refused() -> None:
+    import urllib.request
+
+    handler = _SecureRedirects()
+    request = urllib.request.Request("https://example.invalid/a")
+    with pytest.raises(ConnectorError):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "http://example.invalid/b",  # type: ignore[arg-type]
+        )
+    followed = handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://example.invalid/b",  # type: ignore[arg-type]
+    )
+    assert followed is not None
+    assert followed.full_url == "https://example.invalid/b"

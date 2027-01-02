@@ -82,6 +82,15 @@ class PriceStore:
                 (source, request, status, body, _stamp(fetched_at)),
             )
 
+    def latest_raw(self, source: str, request: str) -> tuple[int, str] | None:
+        """The status and body of the newest raw answer kept for a request, or ``None``."""
+        row = self._conn.execute(
+            "SELECT status, body FROM raw_responses WHERE source = ? AND request = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (source, request),
+        ).fetchone()
+        return None if row is None else (int(row["status"]), str(row["body"]))
+
     def raw_count(self, source: str | None = None) -> int:
         if source is None:
             row = self._conn.execute("SELECT COUNT(*) FROM raw_responses").fetchone()
