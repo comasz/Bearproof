@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bearproof.asof import format_as_of
@@ -40,12 +41,17 @@ from bearproof.connectors.fred_indicators import FRED_INDICATORS
 from bearproof.connectors.fred_service import FredReport, FredService
 from bearproof.connectors.fx import NbpClient
 from bearproof.connectors.fx_service import FxReport, FxService
+from bearproof.connectors.gpw import NAME as GPW_NAME
+from bearproof.connectors.gpw import USER_AGENT as GPW_USER_AGENT
+from bearproof.connectors.gpw import GpwArchiveClient
 from bearproof.connectors.http import (
+    BytesTransport,
     HttpClient,
     RateLimiter,
     RetryPolicy,
     Sleeper,
     Transport,
+    UrllibBytesTransport,
     UrllibTransport,
 )
 from bearproof.connectors.price_service import PriceResult, PriceService, RefreshReport
@@ -269,6 +275,30 @@ def _alphavantage_client(
     )
 
 
+def _gpw_client(
+    transport: BytesTransport, settings: Settings, store: PriceStore, bars: BarStore, sleep: Sleeper
+) -> GpwArchiveClient:
+    """The Warsaw archive client: one download a day, what was kept is read before any request."""
+    delay = timedelta(minutes=settings.schedule.prices_after_close_minutes)
+
+    def saved(request: str) -> tuple[int, str] | None:
+        return store.latest_raw(GPW_NAME, request)
+
+    def previous_close(listing: Listing, day: date) -> Decimal | None:
+        earlier = [b for b in bars.bars(listing.ticker, listing.exchange, 5) if b.day < day]
+        return earlier[-1].close if earlier else None
+
+    return GpwArchiveClient(
+        transport,
+        RateLimiter(settings.connectors.gpw_max_requests_per_minute, 60.0, sleep=sleep),
+        session_day=lambda now: latest_close_day("GPW", now, delay),
+        saved=saved,
+        raw_sink=store.save_raw,
+        previous_close=previous_close,
+        timeout=max(settings.connectors.request_timeout_seconds, 30.0),
+    )
+
+
 def _unexpected(step: str, exc: Exception) -> Message:
     return Message(
         f"{step} stopped because of an unexpected problem ({type(exc).__name__}).",
@@ -338,6 +368,7 @@ def run_fetch(
     sleep: Sleeper,
     only: Collection[str] | None = None,
     profile: ProfileLoader = load_profile,
+    archive_transport: BytesTransport | None = None,
 ) -> FetchReport:
     """Refresh prices for the holdings, then the exchange rates and the FRED and Cboe indicators.
 
@@ -394,6 +425,19 @@ def run_fetch(
                 secrets.alphavantage_api_key,
                 prices_store,
                 settings,
+            ),
+            *(
+                [
+                    _gpw_client(
+                        archive_transport,
+                        settings,
+                        prices_store,
+                        BarStore(conn),
+                        sleep,
+                    )
+                ]
+                if archive_transport is not None
+                else []
             ),
             StooqClient(
                 build_http(
@@ -603,6 +647,7 @@ def run_due(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Sleeper,
     profile: ProfileLoader = load_profile,
+    archive_transport: BytesTransport | None = None,
 ) -> tuple[FetchReport | None, str]:
     """Run only what is due. Returns the report (``None`` if nothing was due) and the text.
 
@@ -640,6 +685,7 @@ def run_due(
         sleep=sleep,
         only={item.collector for item in due},
         profile=profile,
+        archive_transport=archive_transport,
     )
     return report, report.text()
 
@@ -659,10 +705,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         secrets = load_secrets()
         conn = connect(secrets.database_url)
         migrate(conn)
+        archive = UrllibBytesTransport(GPW_USER_AGENT)
         if args.if_due:
-            report, text = run_due(conn, settings, secrets, UrllibTransport(), sleep=time.sleep)
+            report, text = run_due(
+                conn,
+                settings,
+                secrets,
+                UrllibTransport(),
+                sleep=time.sleep,
+                archive_transport=archive,
+            )
         else:
-            report = run_fetch(conn, settings, secrets, UrllibTransport(), sleep=time.sleep)
+            report = run_fetch(
+                conn,
+                settings,
+                secrets,
+                UrllibTransport(),
+                sleep=time.sleep,
+                archive_transport=archive,
+            )
             text = report.text()
     except (SettingsError, DatabaseError) as exc:
         print(f"Could not fetch data. {exc}", file=sys.stderr)

@@ -223,3 +223,15 @@ def test_a_failed_fetch_leaves_the_kept_history_alone() -> None:
         [down], PriceStore(conn), "Europe/Warsaw", lambda: NOW, bars=BarStore(conn)
     ).refresh([DEF])
     assert BarStore(conn).bars("DEF", "GPW") == [bar]
+
+
+def test_latest_raw_gives_the_newest_answer_for_a_request() -> None:
+    conn = connect("sqlite:///:memory:")
+    migrate(conn)
+    store = PriceStore(conn)
+    assert store.latest_raw("GPW archive", "session 2026-12-07") is None
+    store.save_raw("GPW archive", "session 2026-12-07", 0, "first", NOW)
+    store.save_raw("GPW archive", "session 2026-12-07", 200, "second", NOW)
+    store.save_raw("GPW archive", "session 2026-12-08", 200, "other", NOW)
+    assert store.latest_raw("GPW archive", "session 2026-12-07") == (200, "second")
+    assert store.latest_raw("Other", "session 2026-12-07") is None

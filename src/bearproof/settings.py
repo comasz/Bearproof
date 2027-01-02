@@ -71,6 +71,7 @@ class ConnectorSettings:
     stooq_max_requests_per_minute: int
     alphavantage_max_requests_per_minute: int
     alphavantage_max_requests_per_day: int
+    gpw_max_requests_per_minute: int
     nbp_max_requests_per_minute: int
     fred_max_requests_per_minute: int
     cboe_max_requests_per_minute: int
@@ -403,6 +404,11 @@ def _validate(settings: Settings) -> None:
     if c.alphavantage_max_requests_per_day < 1:
         raise SettingsError(
             "Setting 'connectors.alphavantage_max_requests_per_day' must be 1 or more."
+        )
+    if not 1 <= c.gpw_max_requests_per_minute <= 10:
+        raise SettingsError(
+            "Setting 'connectors.gpw_max_requests_per_minute' must be between 1 and 10. "
+            "The price archive is downloaded once a day, so a low number is enough."
         )
     if c.nbp_max_requests_per_minute < 1:
         raise SettingsError("Setting 'connectors.nbp_max_requests_per_minute' must be 1 or more.")
