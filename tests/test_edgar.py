@@ -400,3 +400,21 @@ def test_a_document_address_outside_the_archive_is_refused(url: str) -> None:
     with pytest.raises(ValueError, match="www.sec.gov"):
         client(transport).fetch_document(url, NOW)
     assert transport.calls == []
+
+
+def test_a_too_many_requests_answer_is_not_asked_again() -> None:
+    settings = load_settings(None)
+    clock = FakeClock()
+    transport = FakeTransport([ok("slow down", 429), ok("{}")])
+    limited = build_edgar_http(transport, settings.connectors, clock=clock, sleep=clock.sleep)
+    assert limited.get("https://data.sec.gov/x").status == 429
+    assert len(transport.calls) == 1
+
+
+def test_a_server_error_is_still_tried_again() -> None:
+    settings = load_settings(None)
+    clock = FakeClock()
+    transport = FakeTransport([ok("", 503), ok("{}")])
+    limited = build_edgar_http(transport, settings.connectors, clock=clock, sleep=clock.sleep)
+    assert limited.get("https://data.sec.gov/x").status == 200
+    assert len(transport.calls) == 2

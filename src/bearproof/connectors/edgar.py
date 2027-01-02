@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from bearproof.connectors.http import (
+    RETRYABLE_STATUS,
     Clock,
     ConnectorError,
     HttpClient,
@@ -171,6 +172,8 @@ def build_edgar_http(
         ),
         timeout=connectors.request_timeout_seconds,
         sleep=sleep,
+        # Asking again right after the SEC says "too many" only prolongs the block.
+        retry_statuses=RETRYABLE_STATUS - {429},
     )
 
 
