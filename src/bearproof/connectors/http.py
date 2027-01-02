@@ -122,9 +122,11 @@ class HttpClient:
         policy: RetryPolicy | None = None,
         timeout: float = 15.0,
         sleep: Sleeper = time.sleep,
+        retry_statuses: frozenset[int] = RETRYABLE_STATUS,
     ) -> None:
         self._transport = transport
         self._limiter = limiter
+        self._retry_statuses = retry_statuses
         self._policy = policy or RetryPolicy()
         self._timeout = timeout
         self._sleep = sleep
@@ -146,7 +148,7 @@ class HttpClient:
                 attempt += 1
                 self._sleep(self._policy.wait_for(attempt))
                 continue
-            if response.status not in RETRYABLE_STATUS or attempt >= self._policy.max_retries:
+            if response.status not in self._retry_statuses or attempt >= self._policy.max_retries:
                 return response
             attempt += 1
             self._sleep(self._policy.wait_for(attempt, _retry_after(response)))
