@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from bearproof.connectors.http import ConnectorError, Response
+from bearproof.connectors.http import BytesResponse, ConnectorError, Response
 
 
 @dataclass
@@ -50,3 +50,24 @@ class FakeClock:
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.now += seconds
+
+
+@dataclass
+class FakeBytesTransport:
+    """Replays queued file answers (or errors) and records every call."""
+
+    queue: list[BytesResponse | ConnectorError] = field(default_factory=list)
+    calls: list[Call] = field(default_factory=list)
+
+    def get(
+        self, url: str, params: Mapping[str, str], headers: Mapping[str, str], timeout: float
+    ) -> BytesResponse:
+        self.calls.append(Call(url, dict(params), dict(headers)))
+        item = self.queue.pop(0)
+        if isinstance(item, ConnectorError):
+            raise item
+        return item
+
+
+def file_ok(body: bytes, status: int = 200) -> BytesResponse:
+    return BytesResponse(status, body, {})

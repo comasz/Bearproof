@@ -12,6 +12,7 @@ BANNED_SUFFIXES = {
     ".sqlite3",
     ".csv",
     ".parquet",
+    ".xls",
     ".xlsx",
     ".log",
     ".dump",
